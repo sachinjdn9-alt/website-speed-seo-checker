@@ -1,0 +1,43 @@
+import type { Metadata } from "next";
+import type { ReactNode } from "react";
+import "./globals.css";
+
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://shiviteq.co.in";
+
+export const metadata: Metadata = {
+  metadataBase: new URL(siteUrl),
+  title: "Free Website Speed & SEO Checker | Shiviteq",
+  description:
+    "Check any website's speed score and SEO score for free. Get the Pro detailed report to see exactly what is impacting your site and how to fix every issue, step by step.",
+  keywords: [
+    "website speed checker",
+    "SEO checker",
+    "page speed test",
+    "site audit",
+    "Core Web Vitals",
+    "Shopify speed",
+  ],
+  openGraph: {
+    title: "Free Website Speed & SEO Checker | Shiviteq",
+    description:
+      "Free speed + SEO scores measured live from your real page. Pro report: exact impact and step-by-step fixes.",
+    url: siteUrl,
+    siteName: "Shiviteq",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Free Website Speed & SEO Checker | Shiviteq",
+    description:
+      "Free speed + SEO scores measured live from your real page. Pro report: exact impact and step-by-step fixes.",
+  },
+  robots: { index: true, follow: true },
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <body>{children}</body>
+    </html>
+  );
+}
