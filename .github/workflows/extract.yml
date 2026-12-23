@@ -1,4 +1,0 @@
-name: Extract source
-on: workflow_dispatch
-permissions: {contents: write}
-jobs: {extract: {runs-on: ubuntu-latest, steps: [{uses: actions/checkout@v4}, {run: 'unzip -o website-speed-seo-checker.zip && test -f website-speed-seo-checker/package.json && find . -mindepth 1 -maxdepth 1 ! -name .git ! -name website-speed-seo-checker ! -name website-speed-seo-checker.zip -exec rm -rf {} + && cp -a website-speed-seo-checker/. . && rm -rf website-speed-seo-checker website-speed-seo-checker.zip .github/workflows/extract.yml && git config user.name github-actions && git config user.email actions@github.com && git add -A && git commit -m "Update website source" && git push origin HEAD:main'}]}}

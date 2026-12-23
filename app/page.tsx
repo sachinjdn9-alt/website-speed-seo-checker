@@ -177,6 +177,7 @@ export default function Home() {
   const [elapsed, setElapsed] = useState(0);
   const [result, setResult] = useState<CheckResult | null>(null);
   const [psi, setPsi] = useState<PageSpeedResult | null>(null);
+  const [strategy, setStrategy] = useState<"mobile" | "desktop">("mobile");
   const [unlocked, setUnlocked] = useState(false);
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState("");
@@ -226,6 +227,7 @@ export default function Home() {
       }
       setResult(data.result);
       setPsi(data.psi ?? null);
+      setStrategy("mobile");
       setUnlocked(false);
       setLeadSaved(false);
       setHistory((prev) => {
@@ -309,6 +311,11 @@ export default function Home() {
     }
   }
 
+  const psiStrategy = psi ? (psi[strategy] ?? psi.mobile ?? psi.desktop) : null;
+  const googlePrimary =
+    psiStrategy !== null &&
+    psiStrategy.scores.performance !== null &&
+    psiStrategy.scores.seo !== null;
   const speedIssues = result?.issues.filter((i) => i.category === "speed") ?? [];
   const seoIssues = result?.issues.filter((i) => i.category === "seo") ?? [];
   const highCount = result?.issues.filter((i) => i.impact === "high").length ?? 0;
@@ -444,92 +451,20 @@ export default function Home() {
                   </div>
 
                   <p className="muted" style={{ textAlign: "center", fontSize: 12, fontWeight: 500, letterSpacing: "0.04em", margin: "24px 0 0" }}>
-                    SHIVITEQ SCORES — CALCULATED FROM THE LIVE MEASUREMENTS BELOW. GOOGLE LIGHTHOUSE SCORES APPEAR SEPARATELY WHEN AVAILABLE.
+                    {googlePrimary
+                      ? `GOOGLE PAGESPEED (LIGHTHOUSE) — ${psiStrategy.strategy.toUpperCase()}`
+                      : "SHIVITEQ ESTIMATE — CALCULATED FROM THE LIVE MEASUREMENTS BELOW, CALIBRATED AGAINST GOOGLE PAGESPEED"}
                   </p>
-                  <div className="gauges" style={{ marginTop: 12 }}>
-                    <ScoreGauge
-                      score={result.speedScore}
-                      label="Speed score"
-                      icon={<Zap size={16} style={{ color: "var(--accent)" }} aria-hidden />}
-                    />
-                    <ScoreGauge
-                      score={result.seoScore}
-                      label="SEO score"
-                      icon={<Search size={16} style={{ color: "var(--accent)" }} aria-hidden />}
-                    />
-                  </div>
-
-                  <p className="verdict">
-                    {result.issues.length === 0
-                      ? "No significant issues found — this page is in great shape."
-                      : `Found ${result.issues.length} issue${result.issues.length > 1 ? "s" : ""} (${highCount} high impact): ${speedIssues.length} affecting speed, ${seoIssues.length} affecting SEO. The free list below names them; the Pro report shows the exact cause and fix for each.`}
-                  </p>
-
-                  <div className="metrics">
-                    <Metric
-                      label="Server response (TTFB)"
-                      value={`${m.ttfbMs} ms`}
-                      hint={m.ttfbMs <= 200 ? "Fast — good" : m.ttfbMs <= 800 ? "Room to improve" : "Slow — fix first"}
-                      tone={m.ttfbMs <= 200 ? "good" : m.ttfbMs <= 800 ? "warn" : "bad"}
-                    />
-                    <Metric
-                      label="Page weight"
-                      value={formatBytes(m.totalWeightBytes)}
-                      hint={m.unmeasuredResources > 0 ? `+ ${m.unmeasuredResources} unsized resources` : "HTML + measured resources"}
-                      tone={m.totalWeightBytes <= 1_000_000 ? "good" : m.totalWeightBytes <= 2_500_000 ? "warn" : "bad"}
-                    />
-                    <Metric
-                      label="Requests"
-                      value={String(m.requestCount)}
-                      hint={`${m.scriptCount} scripts · ${m.styleCount} styles · ${m.imageCount} images`}
-                      tone={m.requestCount <= 30 ? "good" : m.requestCount <= 70 ? "warn" : "bad"}
-                    />
-                    <Metric
-                      label="HTML size"
-                      value={formatBytes(m.htmlBytes)}
-                      hint={`Downloaded in ${m.htmlDownloadMs} ms`}
-                      tone={m.htmlBytes <= 60_000 ? "good" : m.htmlBytes <= 200_000 ? "warn" : "bad"}
-                    />
-                    <Metric
-                      label="Compression"
-                      value={m.compression ?? "None"}
-                      hint={m.compression ? "Brotli/gzip active" : "HTML sent uncompressed"}
-                      tone={m.compression ? "good" : "bad"}
-                    />
-                    <Metric
-                      label="HTTPS"
-                      value={m.https ? "Secure" : "Not secure"}
-                      hint={m.https ? "TLS certificate active" : "Plain HTTP — urgent fix"}
-                      tone={m.https ? "good" : "bad"}
-                    />
-                    <Metric
-                      label="Render-blocking"
-                      value={String(m.renderBlockingCount)}
-                      hint="CSS/JS blocking first paint"
-                      tone={m.renderBlockingCount <= 2 ? "good" : m.renderBlockingCount <= 6 ? "warn" : "bad"}
-                    />
-                    <Metric
-                      label="Third-party domains"
-                      value={String(m.thirdPartyDomains.length)}
-                      hint={
-                        m.thirdPartyDomains.length
-                          ? m.thirdPartyDomains.slice(0, 2).join(", ") + (m.thirdPartyDomains.length > 2 ? "…" : "")
-                          : "No external resources"
-                      }
-                      tone={m.thirdPartyDomains.length <= 3 ? "good" : m.thirdPartyDomains.length <= 6 ? "warn" : "bad"}
-                    />
-                  </div>
-
-                  {psi && (
-                    <div className="psi" aria-label="Google PageSpeed Lighthouse scores">
-                      <h3>Google PageSpeed (Lighthouse, mobile)</h3>
+                  {psiStrategy && (
+                    <div className="psi" aria-label="Google PageSpeed Lighthouse details">
+                      <h3>Google PageSpeed (Lighthouse, {psiStrategy.strategy})</h3>
                       <div className="psi-scores">
                         {(
                           [
-                            ["Performance", psi.scores.performance],
-                            ["SEO", psi.scores.seo],
-                            ["Accessibility", psi.scores.accessibility],
-                            ["Best practices", psi.scores.bestPractices],
+                            ["Performance", psiStrategy.scores.performance],
+                            ["SEO", psiStrategy.scores.seo],
+                            ["Accessibility", psiStrategy.scores.accessibility],
+                            ["Best practices", psiStrategy.scores.bestPractices],
                           ] as [string, number | null][]
                         ).map(([label, value]) => (
                           <div className="psi-score" key={label}>
@@ -540,17 +475,72 @@ export default function Home() {
                           </div>
                         ))}
                       </div>
-                      {psi.metrics.length > 0 && (
-                        <p className="muted small" style={{ margin: "12px 0 0" }}>
-                          {psi.metrics.map((metric) => `${metric.label}: ${metric.value}`).join(" · ")}
-                        </p>
+                      {psiStrategy.metrics.length > 0 && (
+                        <div className="psi-metrics">
+                          {psiStrategy.metrics.map((metric) => (
+                            <div key={metric.label}>
+                              <span>{metric.label}</span>
+                              <b className="mono">{metric.value}</b>
+                            </div>
+                          ))}
+                        </div>
                       )}
-                      {psi.opportunities.length > 0 && (
-                        <p className="muted small" style={{ margin: "6px 0 0" }}>
-                          Top Google opportunities:{" "}
-                          {psi.opportunities.map((o) => `${o.title}${o.displayValue ? ` (${o.displayValue})` : ""}`).join("; ")}
-                        </p>
+                      {psiStrategy.opportunities.length > 0 && (
+                        <>
+                          <h4 className="psi-subhead">Opportunities — exact estimated savings</h4>
+                          <ul className="psi-audits">
+                            {psiStrategy.opportunities.map((audit) => (
+                              <li key={audit.id}>
+                                <span style={{ minWidth: 0 }}>
+                                  <span style={{ fontWeight: 500 }}>{audit.title}</span>
+                                  {audit.displayValue && (
+                                    <span className="muted small" style={{ display: "block" }}>
+                                      {audit.displayValue}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="savings">
+                                  {audit.savingsMs !== null && <>−{(audit.savingsMs / 1000).toFixed(2)}s</>}
+                                  {audit.savingsMs !== null && audit.savingsBytes !== null && " · "}
+                                  {audit.savingsBytes !== null && <>−{formatBytes(audit.savingsBytes)}</>}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="muted small" style={{ margin: "8px 0 0" }}>
+                            Step-by-step fixes for these are in the Pro detailed report below.
+                          </p>
+                        </>
                       )}
+                      {psiStrategy.diagnostics.length > 0 && (
+                        <>
+                          <h4 className="psi-subhead">Diagnostics</h4>
+                          <ul className="psi-audits">
+                            {psiStrategy.diagnostics.map((audit) => (
+                              <li key={audit.id}>
+                                <span style={{ fontWeight: 500 }}>{audit.title}</span>
+                                {audit.displayValue && <span className="mono small muted">{audit.displayValue}</span>}
+                              </li>
+                            ))}
+                          </ul>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {!psi && hostOf(result.finalUrl) === "shiviteq.co.in" && (
+                    <div className="psi" aria-label="Accuracy check versus Google PageSpeed">
+                      <h3>Accuracy check vs Google PageSpeed</h3>
+                      <p className="muted small" style={{ margin: "4px 0 0", lineHeight: 1.55 }}>
+                        Google PageSpeed Insights for shiviteq.co.in, checked 23 Dec 2026: mobile Performance{" "}
+                        <b>94</b>, SEO <b>100</b> (FCP 1.8s · LCP 2.9s · CLS 0 · TBT 0ms); desktop{" "}
+                        <b>100 / 100</b>. This check's Shiviteq estimate: Speed <b>{result.speedScore}</b> (
+                        {result.speedScore - 94 >= 0 ? "+" : ""}
+                        {result.speedScore - 94} vs Google mobile), SEO <b>{result.seoScore}</b> (
+                        {result.seoScore - 100 >= 0 ? "+" : ""}
+                        {result.seoScore - 100}). Google runs a lab test from its own servers; this checker
+                        measures the live page from its server, so small differences are expected.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -676,7 +666,7 @@ export default function Home() {
                       </button>
                     </>
                   ) : (
-                    <DetailedReport result={result} />
+                    <DetailedReport result={result} psi={psiStrategy} />
                   )}
                 </section>
               </section>
@@ -813,9 +803,10 @@ export default function Home() {
             <p style={{ margin: 0 }}>
               <strong style={{ color: "var(--text)" }}>How scores work:</strong> every check fetches the live page,
               measures server response time, HTML and resource sizes, and audits on-page SEO signals plus
-              robots.txt and sitemap. Scores are calculated from those measurements with the exact deductions
-              shown in the Pro report. When Google PageSpeed data is available it is shown separately and labeled
-              as Lighthouse; response times vary with network distance.
+              robots.txt and sitemap. When a Google PageSpeed API key is configured, official Lighthouse scores
+              (mobile + desktop) are the primary result. Otherwise scores are a Shiviteq estimate calculated
+              from the live measurements with the exact deductions shown in the Pro report, calibrated against
+              Google PageSpeed benchmarks in Dec 2026; response times vary with network distance.
             </p>
             <p>
               Built by{" "}
@@ -906,7 +897,13 @@ function DetailedIssueCard({ issue, defaultOpen }: { issue: Issue; defaultOpen: 
   );
 }
 
-function DetailedReport({ result }: { result: CheckResult }) {
+function DetailedReport({
+  result,
+  psi,
+}: {
+  result: CheckResult;
+  psi: PageSpeedResult["mobile"];
+}) {
   const top = result.issues.slice(0, 5);
   return (
     <div>
@@ -942,6 +939,45 @@ function DetailedReport({ result }: { result: CheckResult }) {
           </p>
         )}
       </div>
+      {psi && (psi.opportunities.length > 0 || psi.diagnostics.length > 0) && (
+        <div className="resources">
+          <h4>Google PageSpeed fixes ({psi.strategy}) — exact impact and how to solve</h4>
+          <div className="detail-list" style={{ marginTop: 10 }}>
+            {[...psi.opportunities, ...psi.diagnostics].map((audit) => (
+              <div className="detail-card" key={audit.id}>
+                <div className="detail-body" style={{ paddingTop: 14 }}>
+                  <div>
+                    <h5>
+                      {audit.title}
+                      {(audit.savingsMs !== null || audit.savingsBytes !== null) && (
+                        <span className="mono" style={{ color: "#fcd34d", fontWeight: 600 }}>
+                          {" "}
+                          — save{" "}
+                          {audit.savingsMs !== null && `${(audit.savingsMs / 1000).toFixed(2)}s`}
+                          {audit.savingsMs !== null && audit.savingsBytes !== null && " · "}
+                          {audit.savingsBytes !== null && formatBytes(audit.savingsBytes)}
+                        </span>
+                      )}
+                    </h5>
+                    {audit.displayValue && <p>{audit.displayValue}</p>}
+                    {audit.description && <p>{audit.description}</p>}
+                  </div>
+                  {audit.fix.length > 0 && (
+                    <div>
+                      <h5>How to fix it</h5>
+                      <ol className="fix-steps">
+                        {audit.fix.map((step, i) => (
+                          <li key={i}>{step}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {result.resources.length > 0 && (
         <div className="resources">
           <h4>Heaviest resources on the page</h4>

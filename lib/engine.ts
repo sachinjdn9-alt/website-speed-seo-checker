@@ -531,13 +531,18 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   };
 
   // ----- Speed scoring: transparent deductions from measurements -----
+  // Calibrated Dec 2026 against Google PageSpeed (Lighthouse) benchmarks so
+  // scores land in a comparable range: overlapping penalties for the same
+  // root cause are kept small (Lighthouse scores weighted lab metrics, it
+  // does not stack audit deductions), while heavy JavaScript, page weight,
+  // request count, and slow server response carry the most weight.
   let speed = 100;
   const deduct = (points: number) => {
     speed -= points;
   };
 
-  if (page.ttfbMs > 200) {
-    const points = page.ttfbMs <= 500 ? 4 : page.ttfbMs <= 800 ? 8 : page.ttfbMs <= 1200 ? 14 : page.ttfbMs <= 2000 ? 22 : 32;
+  if (page.ttfbMs > 400) {
+    const points = page.ttfbMs <= 700 ? 2 : page.ttfbMs <= 1000 ? 5 : page.ttfbMs <= 1500 ? 9 : page.ttfbMs <= 2500 ? 14 : 20;
     deduct(points);
     addIssue({
       id: "ttfb",
@@ -545,7 +550,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
       title: "Slow server response time (TTFB)",
       impactPoints: points,
       evidence: [
-        `Server took ${page.ttfbMs} ms to start responding${page.redirectCount ? ` (after ${page.redirectCount} redirect${page.redirectCount > 1 ? "s" : ""})` : ""}. Good is under 200 ms; over 800 ms is poor.`,
+        `Server took ${page.ttfbMs} ms to start responding${page.redirectCount ? ` (after ${page.redirectCount} redirect${page.redirectCount > 1 ? "s" : ""})` : ""}. Good is under 400 ms from the checker; over 1,000 ms is poor.`,
         ...(page.headers.get("server") ? [`Server header: ${page.headers.get("server")}`] : []),
       ],
       why: "Nothing can render until the server sends the first byte, so a slow TTFB delays every other metric — first paint, largest contentful paint, and how fast the page feels.",
@@ -554,13 +559,13 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
         "Put the site behind a CDN with a point of presence near your visitors (Cloudflare, Vercel Edge, Shopify's CDN) to cut network distance.",
         "Reduce server work per request: remove unused apps/plugins, lighten theme code, and upgrade hosting if CPU is saturated.",
         "Remove redirect chains so the browser reaches the final URL in one hop.",
-        "Re-run this check after each change and watch TTFB move toward under 200 ms.",
+        "Re-run this check after each change and watch TTFB move toward under 400 ms.",
       ],
     });
   }
 
-  if (page.htmlBytes > 50_000) {
-    const points = page.htmlBytes <= 100_000 ? 3 : page.htmlBytes <= 200_000 ? 7 : page.htmlBytes <= 400_000 ? 12 : 18;
+  if (page.htmlBytes > 100_000) {
+    const points = page.htmlBytes <= 200_000 ? 2 : page.htmlBytes <= 400_000 ? 5 : 9;
     deduct(points);
     addIssue({
       id: "html-size",
@@ -568,7 +573,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
       title: "Heavy HTML document",
       impactPoints: points,
       evidence: [
-        `HTML document is ${formatBytes(page.htmlBytes)} before compression is counted in the browser. Lean pages stay under ~50 KB.`,
+        `HTML document is ${formatBytes(page.htmlBytes)} before compression is counted in the browser. Lean pages stay under ~100 KB.`,
       ],
       why: "The browser must download and parse the whole HTML before it can build the page. Bloated HTML (inline data, huge menus, page-builder markup) delays first render, especially on mobile.",
       fix: [
@@ -581,8 +586,8 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   const weightMb = totalWeight / (1024 * 1024);
-  if (totalWeight > 500_000) {
-    const points = weightMb <= 1 ? 5 : weightMb <= 2 ? 11 : weightMb <= 3.5 ? 18 : weightMb <= 5 ? 25 : 32;
+  if (totalWeight > 1_000_000) {
+    const points = weightMb <= 1.8 ? 3 : weightMb <= 3 ? 7 : weightMb <= 5 ? 12 : 18;
     deduct(points);
     const heaviest = [...measured]
       .filter((r) => r.bytes !== null)
@@ -608,8 +613,8 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
     });
   }
 
-  if (metrics.requestCount > 25) {
-    const points = metrics.requestCount <= 50 ? 4 : metrics.requestCount <= 80 ? 9 : metrics.requestCount <= 120 ? 15 : 22;
+  if (metrics.requestCount > 30) {
+    const points = metrics.requestCount <= 60 ? 3 : metrics.requestCount <= 100 ? 7 : metrics.requestCount <= 150 ? 12 : 18;
     deduct(points);
     addIssue({
       id: "requests",
@@ -629,8 +634,8 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
     });
   }
 
-  if (renderBlocking.length > 2) {
-    const points = renderBlocking.length <= 4 ? 3 : renderBlocking.length <= 7 ? 7 : 12;
+  if (renderBlocking.length > 3) {
+    const points = renderBlocking.length <= 5 ? 2 : renderBlocking.length <= 8 ? 5 : 9;
     deduct(points);
     addIssue({
       id: "render-blocking",
@@ -651,12 +656,12 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (!compression) {
-    deduct(8);
+    deduct(6);
     addIssue({
       id: "compression",
       category: "speed",
       title: "HTML is not compressed (no Brotli/gzip)",
-      impactPoints: 8,
+      impactPoints: 6,
       evidence: ["The HTML response had no Content-Encoding header, so it was sent uncompressed."],
       why: "Text compresses 70-90%. Without Brotli/gzip visitors download several times more HTML/CSS/JS than necessary.",
       fix: [
@@ -668,12 +673,12 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (!https) {
-    deduct(10);
+    deduct(6);
     addIssue({
       id: "https-speed",
       category: "speed",
       title: "Page is not served over HTTPS",
-      impactPoints: 10,
+      impactPoints: 6,
       evidence: [`Final URL is ${page.finalUrl} (plain HTTP).`],
       why: "Browsers mark HTTP pages 'Not secure', HTTP/2 and HTTP/3 speed features require HTTPS, and Google uses HTTPS as a ranking signal.",
       fix: [
@@ -684,9 +689,9 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
     });
   }
 
-  const largeImages = measured.filter((r) => r.type === "image" && (r.bytes ?? 0) > 200_000);
+  const largeImages = measured.filter((r) => r.type === "image" && (r.bytes ?? 0) > 300_000);
   if (largeImages.length > 0) {
-    const points = Math.min(12, 3 + largeImages.length * 2);
+    const points = Math.min(6, 2 + largeImages.length);
     deduct(points);
     addIssue({
       id: "large-images",
@@ -708,10 +713,10 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   const legacyImages = measured.filter(
-    (r) => r.type === "image" && /\.(png|jpe?g)(\?|$)/i.test(r.url) && (r.bytes ?? 0) > 80_000,
+    (r) => r.type === "image" && /\.(png|jpe?g)(\?|$)/i.test(r.url) && (r.bytes ?? 0) > 150_000,
   );
   if (legacyImages.length > 0) {
-    const points = Math.min(8, 2 + legacyImages.length);
+    const points = Math.min(4, legacyImages.length);
     deduct(points);
     addIssue({
       id: "image-format",
@@ -730,12 +735,12 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (imgTags.length >= 4 && imgsNoLazy.length > imgTags.length / 2) {
-    deduct(4);
+    deduct(2);
     addIssue({
       id: "lazy-load",
       category: "speed",
       title: "Most images are not lazy-loaded",
-      impactPoints: 4,
+      impactPoints: 2,
       evidence: [
         `${imgsNoLazy.length} of ${imgTags.length} images have neither loading="lazy" nor fetchpriority="high", so the browser downloads them all up front.`,
       ],
@@ -749,7 +754,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (thirdPartyDomains.length > 3) {
-    const points = thirdPartyDomains.length <= 6 ? 5 : 9;
+    const points = thirdPartyDomains.length <= 6 ? 3 : 6;
     deduct(points);
     addIssue({
       id: "third-party",
@@ -770,7 +775,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (page.redirectCount > 1) {
-    const points = Math.min(6, page.redirectCount * 2);
+    const points = Math.min(4, page.redirectCount);
     deduct(points);
     addIssue({
       id: "redirects",
@@ -786,9 +791,9 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
     });
   }
 
-  const bigScripts = measured.filter((r) => r.type === "script" && (r.bytes ?? 0) > 150_000);
+  const bigScripts = measured.filter((r) => r.type === "script" && (r.bytes ?? 0) > 250_000);
   if (bigScripts.length > 0) {
-    const points = Math.min(10, 3 + bigScripts.length * 2);
+    const points = Math.min(8, 2 + bigScripts.length * 2);
     deduct(points);
     addIssue({
       id: "big-scripts",
@@ -1060,7 +1065,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
       id: "image-dimensions",
       category: "speed",
       title: "Images without width/height (layout shift risk)",
-      impactPoints: Math.min(6, 2 + Math.floor(imgsNoDimensions.length / 3)),
+      impactPoints: Math.min(3, 1 + Math.floor(imgsNoDimensions.length / 4)),
       evidence: [
         `${imgsNoDimensions.length} of ${imgTags.length} images have no width/height attributes, so the browser cannot reserve space before they load.`,
       ],
@@ -1070,7 +1075,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
         "Or set aspect-ratio in CSS on image containers.",
       ],
     });
-    deduct(Math.min(6, 2 + Math.floor(imgsNoDimensions.length / 3)));
+    deduct(Math.min(3, 1 + Math.floor(imgsNoDimensions.length / 4)));
   }
 
   seoCheck(

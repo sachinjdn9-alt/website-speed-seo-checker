@@ -266,3 +266,31 @@ footer.site a:hover { text-decoration: underline; }
 .rise { animation: rise 0.45s ease both; }
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .rise { animation: none; } .spin { animation-duration: 2s; } }
+
+/* Google PageSpeed primary / strategy toggle / audits */
+.strategy-toggle { display: flex; justify-content: center; gap: 8px; margin-top: 12px; }
+.strategy-toggle button {
+  border: 1px solid var(--border); background: transparent; color: var(--dim);
+  border-radius: 999px; padding: 7px 18px; font-size: 14px; font-weight: 600; min-height: 38px;
+}
+.strategy-toggle button.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+@media (prefers-color-scheme: dark) {
+  .strategy-toggle button.active { background: var(--lime-bright); color: var(--on-lime); border-color: var(--lime-bright); }
+}
+.strategy-toggle button:disabled { opacity: 0.4; cursor: not-allowed; }
+.psi-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; margin-top: 16px; }
+@media (min-width: 640px) { .psi-metrics { grid-template-columns: repeat(3, 1fr); } }
+.psi-metrics > div { display: flex; flex-direction: column; }
+.psi-metrics span { font-size: 12px; color: var(--dim); }
+.psi-metrics b { font-size: 16px; }
+.psi-subhead { margin: 18px 0 0; font-size: 14px; }
+.psi-audits { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.psi-audits li {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  background: var(--surface-2); border-radius: 10px; padding: 10px 12px; font-size: 14px;
+}
+.savings {
+  flex-shrink: 0; font-family: "IBM Plex Mono", monospace; font-size: 12px; font-weight: 600;
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent);
+  border-radius: 999px; padding: 3px 9px; white-space: nowrap;
+}

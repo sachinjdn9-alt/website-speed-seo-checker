@@ -22,7 +22,9 @@ export async function POST(request: Request) {
   try {
     const [result, psi] = await Promise.all([
       runCheck(url),
-      fetchPageSpeed(url.startsWith("http") ? url : `https://${url.trim()}`).catch(
+      fetchPageSpeed(url.startsWith("http") ? url : `https://${url.trim()}`, {
+        apiKey: process.env.PAGESPEED_API_KEY,
+      }).catch(
         (): PageSpeedResult | null => null,
       ),
     ]);
