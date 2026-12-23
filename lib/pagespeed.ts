@@ -27,6 +27,10 @@ export interface PageSpeedStrategyResult {
   metrics: { label: string; value: string }[];
   opportunities: PageSpeedAudit[];
   diagnostics: PageSpeedAudit[];
+  /** Final rendered screenshot (data URI) from Lighthouse, when available. */
+  screenshot: string | null;
+  /** The actual LCP element Lighthouse identified, when available. */
+  lcpElement: { url: string | null; snippet: string | null } | null;
 }
 
 export interface PageSpeedResult {
@@ -45,6 +49,11 @@ interface LighthouseAudit {
     type?: string;
     overallSavingsMs?: number;
     overallSavingsBytes?: number;
+    data?: string;
+    items?: {
+      node?: { snippet?: string; nodeLabel?: string };
+      url?: string;
+    }[];
   };
 }
 
@@ -234,8 +243,22 @@ export function parseLighthouse(
     .map((id) => toAudit(id, audits[id] as LighthouseAudit))
     .slice(0, 8);
 
+  const screenshotData = audits["final-screenshot"]?.details?.data;
+  const lcpItem = audits["largest-contentful-paint-element"]?.details?.items?.[0];
+  const lcpUrl =
+    lcpItem?.url ??
+    lcpItem?.node?.snippet?.match(/src=["']([^"']+)["']/)?.[1] ??
+    null;
+
   return {
     strategy,
+    screenshot:
+      typeof screenshotData === "string" && screenshotData.startsWith("data:image")
+        ? screenshotData
+        : null,
+    lcpElement: lcpItem
+      ? { url: lcpUrl, snippet: lcpItem.node?.snippet ?? lcpItem.node?.nodeLabel ?? null }
+      : null,
     scores: {
       performance: score("performance"),
       seo: score("seo"),

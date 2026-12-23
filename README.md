@@ -3,9 +3,14 @@
 A free website speed and SEO checker by [Shiviteq](https://shiviteq.co.in), built to
 bring in users and convert them to a paid detailed report.
 
-**Free check (like PageSpeed):** enter any URL and get a speed score, an SEO score,
-measured server response time (TTFB), page weight, request counts, a 18-point SEO
-checklist, and the issue list ranked by impact.
+**Free check (like PageSpeed):** enter any URL and get separate **Mobile and
+Desktop** speed scores and metrics (each measured with that device's user agent
+and network model), an SEO score, measured server response time (TTFB), page
+weight, request counts, modeled load/LCP times, a resource **waterfall**
+(images/scripts/CSS/fonts with size and loading time), an **image inventory**
+with thumbnails, the likely **LCP image**, a page preview (Google screenshot
+when PageSpeed is connected), an 18-point SEO checklist with Google-result
+preview and heading outline, and the issue list ranked by impact.
 
 **Pro detailed report (paid):** exactly what is impacting the site — the specific
 heavy files, missing tags and measured values — why each issue matters, and

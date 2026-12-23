@@ -12,7 +12,10 @@ import {
   Gauge,
   Globe,
   History,
+  Image as ImageIcon,
   Loader2,
+  Monitor,
+  Smartphone,
   Lock,
   Mail,
   RefreshCw,
@@ -316,10 +319,12 @@ export default function Home() {
     psiStrategy !== null &&
     psiStrategy.scores.performance !== null &&
     psiStrategy.scores.seo !== null;
-  const speedIssues = result?.issues.filter((i) => i.category === "speed") ?? [];
+  const profile = result ? result.profiles[strategy] : null;
+  const speedIssues = profile?.issues ?? result?.issues.filter((i) => i.category === "speed") ?? [];
   const seoIssues = result?.issues.filter((i) => i.category === "seo") ?? [];
-  const highCount = result?.issues.filter((i) => i.impact === "high").length ?? 0;
-  const m = result?.metrics;
+  const visibleIssues = [...speedIssues, ...seoIssues];
+  const highCount = visibleIssues.filter((i) => i.impact === "high").length;
+  const m = profile?.metrics ?? result?.metrics;
 
   return (
     <>
@@ -455,6 +460,121 @@ export default function Home() {
                       ? `GOOGLE PAGESPEED (LIGHTHOUSE) — ${psiStrategy.strategy.toUpperCase()}`
                       : "SHIVITEQ ESTIMATE — CALCULATED FROM THE LIVE MEASUREMENTS BELOW, CALIBRATED AGAINST GOOGLE PAGESPEED"}
                   </p>
+                  <div className="strategy-toggle" role="group" aria-label="Device">
+                    {(["mobile", "desktop"] as const).map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        aria-pressed={strategy === option}
+                        className={strategy === option ? "active" : undefined}
+                        onClick={() => setStrategy(option)}
+                      >
+                        {option === "mobile" ? <Smartphone size={15} aria-hidden /> : <Monitor size={15} aria-hidden />}{" "}
+                        {option === "mobile" ? "Mobile" : "Desktop"}{" "}
+                        <span className="mono" style={{ fontSize: 12, opacity: 0.85 }}>
+                          {result.profiles[option].speedScore}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="gauges" style={{ marginTop: 12 }}>
+                    <ScoreGauge
+                      score={googlePrimary ? (psiStrategy.scores.performance as number) : (profile?.speedScore ?? result.speedScore)}
+                      label={googlePrimary ? "Performance" : "Speed score (estimate)"}
+                      icon={<Zap size={16} style={{ color: "var(--accent)" }} aria-hidden />}
+                    />
+                    <ScoreGauge
+                      score={googlePrimary ? (psiStrategy.scores.seo as number) : result.seoScore}
+                      label="SEO score"
+                      icon={<Search size={16} style={{ color: "var(--accent)" }} aria-hidden />}
+                    />
+                  </div>
+                  {googlePrimary ? (
+                    <p className="muted small" style={{ textAlign: "center", margin: "12px 0 0" }}>
+                      Shiviteq estimate for comparison: Speed {profile?.speedScore ?? result.speedScore} · SEO {result.seoScore}
+                    </p>
+                  ) : (
+                    <p className="muted small" style={{ textAlign: "center", margin: "12px 0 0" }}>
+                      Google PageSpeed is not connected yet — these are Shiviteq estimates from live
+                      measurements. Add a free PAGESPEED_API_KEY to show official Lighthouse scores.
+                    </p>
+                  )}
+
+                  <p className="verdict">
+                    {result.issues.length === 0
+                      ? "No significant issues found — this page is in great shape."
+                      : `Found ${visibleIssues.length} issue${visibleIssues.length !== 1 ? "s" : ""} (${highCount} high impact): ${speedIssues.length} affecting ${strategy} speed, ${seoIssues.length} affecting SEO. The free list below names them; the Pro report shows the exact cause and fix for each.`}
+                  </p>
+
+                  <div className="metrics">
+                    <Metric
+                      label="Server response (TTFB)"
+                      value={`${m.ttfbMs} ms`}
+                      hint={m.ttfbMs <= 400 ? "Fast — good" : m.ttfbMs <= 1000 ? "Room to improve" : "Slow — fix first"}
+                      tone={m.ttfbMs <= 400 ? "good" : m.ttfbMs <= 1000 ? "warn" : "bad"}
+                    />
+                    <Metric
+                      label="Page weight"
+                      value={formatBytes(m.totalWeightBytes)}
+                      hint={m.unmeasuredResources > 0 ? `+ ${m.unmeasuredResources} unsized resources` : "HTML + measured resources"}
+                      tone={m.totalWeightBytes <= 1_000_000 ? "good" : m.totalWeightBytes <= 2_500_000 ? "warn" : "bad"}
+                    />
+                    <Metric
+                      label="Requests"
+                      value={String(m.requestCount)}
+                      hint={`${m.scriptCount} scripts · ${m.styleCount} styles · ${m.imageCount} images`}
+                      tone={m.requestCount <= 30 ? "good" : m.requestCount <= 70 ? "warn" : "bad"}
+                    />
+                    <Metric
+                      label="HTML size"
+                      value={formatBytes(m.htmlBytes)}
+                      hint={`Downloaded in ${m.htmlDownloadMs} ms`}
+                      tone={m.htmlBytes <= 100_000 ? "good" : m.htmlBytes <= 250_000 ? "warn" : "bad"}
+                    />
+                    <Metric
+                      label="Compression"
+                      value={m.compression ?? "None"}
+                      hint={m.compression ? "Brotli/gzip active" : "HTML sent uncompressed"}
+                      tone={m.compression ? "good" : "bad"}
+                    />
+                    <Metric
+                      label="HTTPS"
+                      value={m.https ? "Secure" : "Not secure"}
+                      hint={m.https ? "TLS certificate active" : "Plain HTTP — urgent fix"}
+                      tone={m.https ? "good" : "bad"}
+                    />
+                    <Metric
+                      label="Render-blocking"
+                      value={String(m.renderBlockingCount)}
+                      hint="CSS/JS blocking first paint"
+                      tone={m.renderBlockingCount <= 3 ? "good" : m.renderBlockingCount <= 6 ? "warn" : "bad"}
+                    />
+                    <Metric
+                      label="Third-party domains"
+                      value={String(m.thirdPartyDomains.length)}
+                      hint={
+                        m.thirdPartyDomains.length
+                          ? m.thirdPartyDomains.slice(0, 2).join(", ") + (m.thirdPartyDomains.length > 2 ? "…" : "")
+                          : "No external resources"
+                      }
+                      tone={m.thirdPartyDomains.length <= 3 ? "good" : m.thirdPartyDomains.length <= 6 ? "warn" : "bad"}
+                    />
+                    <Metric
+                      label={`Est. load time (${strategy})`}
+                      value={`${(m.estLoadMs / 1000).toFixed(1)}s`}
+                      hint={strategy === "mobile" ? "Modeled on throttled 4G" : "Modeled on broadband"}
+                      tone={m.estLoadMs <= 3000 ? "good" : m.estLoadMs <= 6000 ? "warn" : "bad"}
+                    />
+                    <Metric
+                      label={`Est. LCP (${strategy})`}
+                      value={m.estLcpMs !== null ? `${(m.estLcpMs / 1000).toFixed(1)}s` : "—"}
+                      hint="Modeled largest content paint"
+                      tone={m.estLcpMs === null ? "neutral" : m.estLcpMs <= 2500 ? "good" : m.estLcpMs <= 4000 ? "warn" : "bad"}
+                    />
+                  </div>
+
+                  <AdvancedSections result={result} strategy={strategy} psiStrategy={psiStrategy} />
+
                   {psiStrategy && (
                     <div className="psi" aria-label="Google PageSpeed Lighthouse details">
                       <h3>Google PageSpeed (Lighthouse, {psiStrategy.strategy})</h3>
@@ -534,7 +654,7 @@ export default function Home() {
                       <p className="muted small" style={{ margin: "4px 0 0", lineHeight: 1.55 }}>
                         Google PageSpeed Insights for shiviteq.co.in, checked 23 Dec 2026: mobile Performance{" "}
                         <b>94</b>, SEO <b>100</b> (FCP 1.8s · LCP 2.9s · CLS 0 · TBT 0ms); desktop{" "}
-                        <b>100 / 100</b>. This check's Shiviteq estimate: Speed <b>{result.speedScore}</b> (
+                        <b>100 / 100</b>. This check's Shiviteq estimate: Speed <b>{result.profiles.mobile.speedScore}</b> (
                         {result.speedScore - 94 >= 0 ? "+" : ""}
                         {result.speedScore - 94} vs Google mobile), SEO <b>{result.seoScore}</b> (
                         {result.seoScore - 100 >= 0 ? "+" : ""}
@@ -666,7 +786,7 @@ export default function Home() {
                       </button>
                     </>
                   ) : (
-                    <DetailedReport result={result} psi={psiStrategy} />
+                    <DetailedReport result={result} psi={psiStrategy} device={strategy} />
                   )}
                 </section>
               </section>
@@ -900,11 +1020,17 @@ function DetailedIssueCard({ issue, defaultOpen }: { issue: Issue; defaultOpen: 
 function DetailedReport({
   result,
   psi,
+  device,
 }: {
   result: CheckResult;
   psi: PageSpeedResult["mobile"];
+  device: "mobile" | "desktop";
 }) {
-  const top = result.issues.slice(0, 5);
+  const allIssues = [
+    ...result.profiles[device].issues,
+    ...result.issues.filter((i) => i.category === "seo"),
+  ].sort((a, b) => b.impactPoints - a.impactPoints);
+  const top = allIssues.slice(0, 5);
   return (
     <div>
       {top.length > 0 && (
@@ -929,10 +1055,10 @@ function DetailedReport({
         </div>
       )}
       <div className="detail-list">
-        {result.issues.map((issue, i) => (
+        {allIssues.map((issue, i) => (
           <DetailedIssueCard key={issue.id} issue={issue} defaultOpen={i === 0} />
         ))}
-        {result.issues.length === 0 && (
+        {allIssues.length === 0 && (
           <p className="small" style={{ display: "flex", gap: 8, alignItems: "center", color: "#e2e8f0" }}>
             <Check size={16} style={{ color: "var(--lime-bright)" }} aria-hidden /> No issues to fix — this page
             passed every check.
@@ -978,11 +1104,11 @@ function DetailedReport({
           </div>
         </div>
       )}
-      {result.resources.length > 0 && (
+      {result.profiles[device].resources.length > 0 && (
         <div className="resources">
           <h4>Heaviest resources on the page</h4>
           <ul className="resource-list">
-            {result.resources.slice(0, 12).map((r) => (
+            {result.profiles[device].resources.slice(0, 12).map((r) => (
               <li key={r.url}>
                 <span className="size">{r.bytes !== null ? formatBytes(r.bytes) : "unknown"}</span>
                 <span className="cat-chip" style={{ marginRight: 0 }}>
@@ -1007,5 +1133,230 @@ function DetailedReport({
         .
       </p>
     </div>
+  );
+}
+
+function modeledMs(bytes: number | null, durationMs: number, device: "mobile" | "desktop"): number {
+  if (bytes === null) return durationMs;
+  return Math.round(bytes / (device === "mobile" ? 200 : 1250) + (device === "mobile" ? 150 : 40));
+}
+
+function AdvancedSections({
+  result,
+  strategy,
+  psiStrategy,
+}: {
+  result: CheckResult;
+  strategy: "mobile" | "desktop";
+  psiStrategy: PageSpeedResult["mobile"];
+}) {
+  const [filter, setFilter] = useState<"all" | "image" | "script" | "style" | "font" | "other">("all");
+  const profile = result.profiles[strategy];
+  const resources = [...profile.resources].sort((a, b) => a.order - b.order);
+  const filtered = filter === "all" ? resources : resources.filter((r) => r.type === filter);
+  const maxMs = Math.max(1, ...filtered.map((r) => modeledMs(r.bytes, r.durationMs, strategy)));
+  const images = profile.images;
+  const lcp = profile.lcpImage;
+  const screenshot = psiStrategy?.screenshot ?? null;
+  const previewImage = screenshot ?? result.seoDetail.ogImage;
+  const typeColor: Record<string, string> = {
+    image: "#a3e635",
+    script: "#fbbf24",
+    style: "#38bdf8",
+    font: "#c084fc",
+    other: "#94a3b8",
+  };
+
+  return (
+    <>
+      {(previewImage || lcp) && (
+        <div className="grid-2">
+          {previewImage && (
+            <div className="card preview-card">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewImage}
+                alt={
+                  screenshot
+                    ? `Google Lighthouse screenshot of ${hostOf(result.finalUrl)} on ${strategy}`
+                    : `Social preview image of ${hostOf(result.finalUrl)}`
+                }
+                loading="lazy"
+              />
+              <p className="muted small" style={{ padding: "12px 16px", margin: 0 }}>
+                {screenshot
+                  ? `Google Lighthouse final screenshot (${strategy})`
+                  : "Page preview image (og:image — connect Google PageSpeed for a real screenshot)"}
+              </p>
+            </div>
+          )}
+          {lcp && (
+            <section aria-label="Likely LCP image" className="card">
+              <h3 className="section">
+                <ImageIcon size={20} style={{ color: "var(--accent)" }} aria-hidden /> Likely LCP image ({strategy})
+              </h3>
+              <div style={{ display: "flex", gap: 16, marginTop: 12 }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={lcp.url}
+                  alt={lcp.alt ?? "Likely largest contentful paint image"}
+                  loading="lazy"
+                  style={{ width: 96, height: 96, objectFit: "contain", borderRadius: 12, background: "var(--surface-2)", flexShrink: 0 }}
+                />
+                <div style={{ minWidth: 0, fontSize: 14 }}>
+                  <p className="mono truncate" style={{ fontSize: 12, margin: 0 }} title={lcp.url}>
+                    {lcp.url}
+                  </p>
+                  <p className="mono" style={{ margin: "6px 0 0" }}>
+                    {lcp.bytes !== null ? formatBytes(lcp.bytes) : "size unknown"} · {lcp.format.toUpperCase()}
+                    {lcp.estDownloadMs !== null && <> · ~{lcp.estDownloadMs}ms on {strategy}</>}
+                  </p>
+                  <ul className="muted" style={{ margin: "8px 0 0", paddingLeft: 16, fontSize: 12, display: "grid", gap: 4 }}>
+                    {(lcp.bytes ?? 0) > 300_000 && <li>Oversized for a hero image — compress/resize it.</li>}
+                    {["png", "jpg", "jpeg"].includes(lcp.format) && <li>Legacy format — WebP/AVIF would load faster.</li>}
+                    {(lcp.loading ?? "").toLowerCase() === "lazy" && <li>Lazy-loaded LCP image delays largest paint.</li>}
+                    {(!lcp.width || !lcp.height) && <li>No width/height — layout shift risk.</li>}
+                    {psiStrategy?.lcpElement?.url && <li>Google identified LCP element: {psiStrategy.lcpElement.url}</li>}
+                  </ul>
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {resources.length > 0 && (
+        <section aria-label="Resource waterfall" className="card" style={{ marginTop: 24 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
+            <h3 className="section">Resource waterfall ({strategy})</h3>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="group" aria-label="Filter resources by type">
+              {(["all", "image", "script", "style", "font", "other"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  aria-pressed={filter === option}
+                  onClick={() => setFilter(option)}
+                  className={`filter-chip${filter === option ? " active" : ""}`}
+                >
+                  {option === "style" ? "CSS" : option}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="muted small" style={{ margin: "6px 0 0" }}>
+            Document order; bar = modeled download time on {strategy === "mobile" ? "throttled 4G" : "broadband"}.
+            {filtered.length > 30 && ` Showing first 30 of ${filtered.length}.`}
+          </p>
+          <ul className="waterfall">
+            {filtered.slice(0, 30).map((r) => {
+              const ms = modeledMs(r.bytes, r.durationMs, strategy);
+              return (
+                <li key={r.url}>
+                  <div className="wf-head">
+                    <span className="mono truncate" title={r.url}>
+                      <span className="wf-type" style={{ background: typeColor[r.type] ?? "#94a3b8" }}>
+                        {r.type === "style" ? "css" : r.type}
+                      </span>
+                      {r.url.split("/").pop() || r.url}
+                      {r.renderBlocking && <span style={{ color: "var(--bad)", fontWeight: 600 }}> blocking</span>}
+                      {r.thirdParty && <span style={{ color: "var(--warn)", fontWeight: 600 }}> 3rd-party</span>}
+                    </span>
+                    <span className="mono muted" style={{ whiteSpace: "nowrap" }}>
+                      {r.bytes !== null ? formatBytes(r.bytes) : "unknown"} · ~{ms}ms
+                    </span>
+                  </div>
+                  <div className="wf-bar">
+                    <div
+                      style={{
+                        width: `${Math.max(2, (ms / maxMs) * 100)}%`,
+                        background: typeColor[r.type] ?? "#94a3b8",
+                      }}
+                    />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {filtered.length === 0 && <p className="muted small">No {filter} resources on this page.</p>}
+        </section>
+      )}
+
+      {images.length > 0 && (
+        <section aria-label="Image inventory" className="card" style={{ marginTop: 24 }}>
+          <h3 className="section">
+            <ImageIcon size={20} style={{ color: "var(--accent)" }} aria-hidden /> Images on this page ({images.length})
+          </h3>
+          <div className="image-grid">
+            {images.slice(0, 24).map((img) => (
+              <figure key={img.url}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={img.url} alt={img.alt ?? ""} loading="lazy" />
+                <figcaption>
+                  <span className="mono truncate" title={img.url}>
+                    {img.url.split("/").pop()}
+                    {img.count > 1 && <span className="muted"> ×{img.count}</span>}
+                  </span>
+                  <span className="mono" style={{ fontWeight: 600 }}>
+                    {img.bytes !== null ? formatBytes(img.bytes) : "unknown"} · {img.format.toUpperCase()}
+                    {img.estDownloadMs !== null && <span className="muted" style={{ fontWeight: 400 }}> · ~{img.estDownloadMs}ms</span>}
+                  </span>
+                  <span className="img-badges">
+                    <span style={{ color: img.alt ? "var(--good)" : "var(--bad)" }}>{img.alt ? "alt ✓" : "no alt"}</span>
+                    <span className="muted">{img.loading === "lazy" ? "lazy" : "eager"}</span>
+                    {img.width && img.height ? (
+                      <span className="muted">
+                        {img.width}×{img.height}
+                      </span>
+                    ) : (
+                      <span style={{ color: "var(--warn)" }}>no dimensions</span>
+                    )}
+                  </span>
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section aria-label="SEO detail" className="card" style={{ marginTop: 24 }}>
+        <h3 className="section">
+          <Search size={20} style={{ color: "var(--accent)" }} aria-hidden /> SEO detail
+        </h3>
+        <div className="grid-2" style={{ marginTop: 16 }}>
+          <div>
+            <h4 className="muted small" style={{ margin: 0 }}>Google result preview</h4>
+            <div className="snippet-preview">
+              <p className="muted truncate" style={{ fontSize: 12, margin: 0 }}>{result.finalUrl}</p>
+              <p className="snippet-title">{result.metrics.pageTitle ?? "(no title tag)"}</p>
+              <p className="muted small" style={{ margin: "4px 0 0", lineHeight: 1.5 }}>
+                {result.metrics.metaDescription ??
+                  "No meta description — Google will improvise this snippet from page text."}
+              </p>
+            </div>
+            <dl className="seo-stats">
+              <div><dt>Words</dt><dd className="mono">~{result.metrics.wordCount}</dd></div>
+              <div><dt>Internal / external links</dt><dd className="mono">{result.metrics.internalLinks} / {result.metrics.externalLinks}</dd></div>
+              <div><dt>robots.txt</dt><dd>{result.metrics.robotsTxtFound ? "Found" : "Missing"}</dd></div>
+              <div><dt>Sitemap</dt><dd>{result.metrics.sitemapFound ? "Found" : "Missing"}</dd></div>
+            </dl>
+          </div>
+          <div>
+            <h4 className="muted small" style={{ margin: 0 }}>Heading outline</h4>
+            {result.seoDetail.headings.length > 0 ? (
+              <ul className="heading-outline">
+                {result.seoDetail.headings.map((h, i) => (
+                  <li key={i} style={{ paddingLeft: (h.level - 1) * 16 }}>
+                    <span className="mono" style={{ color: "var(--accent)", fontWeight: 600, fontSize: 12 }}>H{h.level}</span>
+                    <span style={{ fontWeight: h.level === 1 ? 600 : 400 }}>{h.text}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted small">No headings found on this page.</p>
+            )}
+          </div>
+        </div>
+      </section>
+    </>
   );
 }

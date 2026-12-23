@@ -42,6 +42,44 @@ export interface ResourceInfo {
   bytes: number | null;
   thirdParty: boolean;
   renderBlocking: boolean;
+  /** Measured time for the size probe request, ms. */
+  durationMs: number;
+  /** Position in document order (waterfall ordering). */
+  order: number;
+}
+
+export interface ImageInfo {
+  url: string;
+  alt: string | null;
+  width: string | null;
+  height: string | null;
+  loading: string | null;
+  fetchPriority: string | null;
+  format: string;
+  bytes: number | null;
+  /** Modeled download time on the profile's network, ms. */
+  estDownloadMs: number | null;
+  /** How many times this image appears on the page. */
+  count: number;
+}
+
+export type Device = "mobile" | "desktop";
+
+export interface DeviceProfile {
+  device: Device;
+  speedScore: number;
+  metrics: Metrics;
+  /** Speed issues for this device (SEO issues are shared, top-level). */
+  issues: Issue[];
+  resources: ResourceInfo[];
+  images: ImageInfo[];
+  /** Likely largest-contentful-paint image (fetchpriority=high, else largest early image). */
+  lcpImage: ImageInfo | null;
+}
+
+export interface SeoDetail {
+  headings: { level: number; text: string }[];
+  ogImage: string | null;
 }
 
 export interface Metrics {
@@ -72,23 +110,49 @@ export interface Metrics {
   metaDescription: string | null;
   robotsTxtFound: boolean;
   sitemapFound: boolean;
+  /** Modeled full-load time on this device profile's network, ms. */
+  estLoadMs: number;
+  /** Modeled largest-contentful-paint time, ms (null when no LCP image found). */
+  estLcpMs: number | null;
 }
 
 export interface CheckResult {
   inputUrl: string;
   finalUrl: string;
   checkedAt: string;
+  /** Mobile profile headline scores (kept for history/back-compat). */
   speedScore: number;
   seoScore: number;
   metrics: Metrics;
   issues: Issue[];
   seoChecks: SeoCheck[];
-  /** Heaviest measured resources first. */
+  /** Heaviest measured resources first (mobile profile). */
   resources: ResourceInfo[];
+  images: ImageInfo[];
+  lcpImage: ImageInfo | null;
+  seoDetail: SeoDetail;
+  /** Separate mobile and desktop measurements. */
+  profiles: { mobile: DeviceProfile; desktop: DeviceProfile };
 }
 
 const UA =
   "Mozilla/5.0 (compatible; ShiviteqSpeedSEOChecker/1.0; +https://shiviteq.co.in)";
+// Device profiles mirror Lighthouse: mobile = Moto G Power class phone on
+// throttled 4G; desktop = desktop Chrome on faster broadband. The page is
+// fetched with each device's user agent because servers often vary HTML,
+// images, and scripts by device.
+const DEVICE_UA: Record<Device, string> = {
+  mobile:
+    "Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 ShiviteqSpeedSEOChecker/1.0",
+  desktop:
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 ShiviteqSpeedSEOChecker/1.0",
+};
+// Modeled network per profile (Lighthouse throttling presets, approx.):
+// mobile 1.6 Mbps / 150ms RTT, desktop 10 Mbps / 40ms RTT.
+const DEVICE_NETWORK: Record<Device, { bytesPerMs: number; rttMs: number }> = {
+  mobile: { bytesPerMs: 200, rttMs: 150 },
+  desktop: { bytesPerMs: 1250, rttMs: 40 },
+};
 
 export function normalizeUrl(raw: string): URL {
   const trimmed = raw.trim();
@@ -178,7 +242,7 @@ interface PageFetch {
   headers: Headers;
 }
 
-async function fetchPage(startUrl: URL): Promise<PageFetch> {
+async function fetchPage(startUrl: URL, device: Device = "mobile"): Promise<PageFetch> {
   let current = startUrl.toString();
   let redirectCount = 0;
   let ttfbMs = 0;
@@ -187,7 +251,7 @@ async function fetchPage(startUrl: URL): Promise<PageFetch> {
     try {
       fetched = await timedFetch(
         current,
-        { redirect: "manual", headers: { accept: "text/html,application/xhtml+xml" } },
+        { redirect: "manual", headers: { accept: "text/html,application/xhtml+xml", "user-agent": DEVICE_UA[device] } },
         20000,
       );
     } catch {
@@ -277,11 +341,13 @@ interface RawResource {
   url: string;
   type: ResourceInfo["type"];
   renderBlocking: boolean;
+  order: number;
 }
 
 function collectResources(html: string, base: URL): RawResource[] {
   const headEnd = html.toLowerCase().indexOf("</head>");
   const seen = new Map<string, RawResource>();
+  let orderCounter = 0;
   const add = (raw: string | null, type: ResourceInfo["type"], renderBlocking: boolean) => {
     if (!raw) return;
     const value = raw.trim();
@@ -293,7 +359,7 @@ function collectResources(html: string, base: URL): RawResource[] {
       const key = abs.toString();
       const existing = seen.get(key);
       if (existing) existing.renderBlocking = existing.renderBlocking || renderBlocking;
-      else seen.set(key, { url: key, type, renderBlocking });
+      else seen.set(key, { url: key, type, renderBlocking, order: orderCounter++ });
     } catch {
       /* ignore unparseable resource URLs */
     }
@@ -336,9 +402,16 @@ function collectResources(html: string, base: URL): RawResource[] {
   return [...seen.values()];
 }
 
-async function measureResource(resource: RawResource, pageHost: string): Promise<ResourceInfo> {
-  let bytes: number | null = null;
+async function measureResource(
+  resource: RawResource,
+  pageHost: string,
+  cache: Map<string, { bytes: number | null; durationMs: number }>,
+): Promise<ResourceInfo> {
+  const cached = cache.get(resource.url);
+  let bytes: number | null = cached ? cached.bytes : null;
+  const measureStart = performance.now();
   try {
+    if (cached) throw new Error("cached");
     const { res } = await safeFetch(resource.url, { method: "HEAD" }, 7000);
     const length = res.headers.get("content-length");
     if (res.ok && length) bytes = Number(length);
@@ -346,7 +419,7 @@ async function measureResource(resource: RawResource, pageHost: string): Promise
   } catch {
     /* fall through to range request */
   }
-  if (bytes === null || Number.isNaN(bytes)) {
+  if (!cached && (bytes === null || Number.isNaN(bytes))) {
     try {
       const { res } = await safeFetch(
         resource.url,
@@ -371,12 +444,17 @@ async function measureResource(resource: RawResource, pageHost: string): Promise
   } catch {
     thirdParty = false;
   }
+  const finalBytes = bytes !== null && Number.isFinite(bytes) ? bytes : null;
+  const durationMs = cached ? cached.durationMs : Math.round(performance.now() - measureStart);
+  if (!cached) cache.set(resource.url, { bytes: finalBytes, durationMs });
   return {
     url: resource.url,
     type: resource.type,
-    bytes: bytes !== null && Number.isFinite(bytes) ? bytes : null,
+    bytes: finalBytes,
     thirdParty,
     renderBlocking: resource.renderBlocking,
+    durationMs,
+    order: resource.order,
   };
 }
 
@@ -408,9 +486,13 @@ function clampScore(score: number): number {
 
 // ---------- main check ----------
 
-export async function runCheck(rawUrl: string): Promise<CheckResult> {
+async function measureOnce(
+  rawUrl: string,
+  device: Device,
+  cache: Map<string, { bytes: number | null; durationMs: number }>,
+): Promise<Omit<CheckResult, "profiles">> {
   const input = normalizeUrl(rawUrl);
-  const page = await fetchPage(input);
+  const page = await fetchPage(input, device);
   const finalUrl = new URL(page.finalUrl);
   const html = page.html;
   const https = finalUrl.protocol === "https:";
@@ -418,7 +500,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
 
   const rawResources = collectResources(html, finalUrl);
   const toMeasure = rawResources.slice(0, 40);
-  const measured = await Promise.all(toMeasure.map((r) => measureResource(r, finalUrl.hostname)));
+  const measured = await Promise.all(toMeasure.map((r) => measureResource(r, finalUrl.hostname, cache)));
   const measuredBytes = measured.reduce((sum, r) => sum + (r.bytes ?? 0), 0);
   const unmeasured = measured.filter((r) => r.bytes === null).length + Math.max(0, rawResources.length - toMeasure.length);
   const totalWeight = page.htmlBytes + measuredBytes;
@@ -523,6 +605,8 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
     metaDescription,
     robotsTxtFound: robots.ok,
     sitemapFound: sitemap.ok,
+    estLoadMs: 0,
+    estLcpMs: null,
   };
 
   const issues: Issue[] = [];
@@ -540,6 +624,12 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   const deduct = (points: number) => {
     speed -= points;
   };
+  // Desktop hardware/network is far faster, so weight/request/image/JS
+  // penalties count half there (Google desktop scores run higher than
+  // mobile for the same page). Server response, compression, HTTPS and
+  // redirects count in full on both.
+  const scalePoints = (points: number) =>
+    device === "desktop" ? Math.max(1, Math.round(points * 0.5)) : points;
 
   if (page.ttfbMs > 400) {
     const points = page.ttfbMs <= 700 ? 2 : page.ttfbMs <= 1000 ? 5 : page.ttfbMs <= 1500 ? 9 : page.ttfbMs <= 2500 ? 14 : 20;
@@ -565,7 +655,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (page.htmlBytes > 100_000) {
-    const points = page.htmlBytes <= 200_000 ? 2 : page.htmlBytes <= 400_000 ? 5 : 9;
+    const points = scalePoints(page.htmlBytes <= 200_000 ? 2 : page.htmlBytes <= 400_000 ? 5 : 9);
     deduct(points);
     addIssue({
       id: "html-size",
@@ -587,7 +677,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
 
   const weightMb = totalWeight / (1024 * 1024);
   if (totalWeight > 1_000_000) {
-    const points = weightMb <= 1.8 ? 3 : weightMb <= 3 ? 7 : weightMb <= 5 ? 12 : 18;
+    const points = scalePoints(weightMb <= 1.8 ? 3 : weightMb <= 3 ? 7 : weightMb <= 5 ? 12 : 18);
     deduct(points);
     const heaviest = [...measured]
       .filter((r) => r.bytes !== null)
@@ -614,7 +704,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (metrics.requestCount > 30) {
-    const points = metrics.requestCount <= 60 ? 3 : metrics.requestCount <= 100 ? 7 : metrics.requestCount <= 150 ? 12 : 18;
+    const points = scalePoints(metrics.requestCount <= 60 ? 3 : metrics.requestCount <= 100 ? 7 : metrics.requestCount <= 150 ? 12 : 18);
     deduct(points);
     addIssue({
       id: "requests",
@@ -635,7 +725,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (renderBlocking.length > 3) {
-    const points = renderBlocking.length <= 5 ? 2 : renderBlocking.length <= 8 ? 5 : 9;
+    const points = scalePoints(renderBlocking.length <= 5 ? 2 : renderBlocking.length <= 8 ? 5 : 9);
     deduct(points);
     addIssue({
       id: "render-blocking",
@@ -691,7 +781,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
 
   const largeImages = measured.filter((r) => r.type === "image" && (r.bytes ?? 0) > 300_000);
   if (largeImages.length > 0) {
-    const points = Math.min(6, 2 + largeImages.length);
+    const points = scalePoints(Math.min(6, 2 + largeImages.length));
     deduct(points);
     addIssue({
       id: "large-images",
@@ -716,7 +806,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
     (r) => r.type === "image" && /\.(png|jpe?g)(\?|$)/i.test(r.url) && (r.bytes ?? 0) > 150_000,
   );
   if (legacyImages.length > 0) {
-    const points = Math.min(4, legacyImages.length);
+    const points = scalePoints(Math.min(4, legacyImages.length));
     deduct(points);
     addIssue({
       id: "image-format",
@@ -735,12 +825,12 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (imgTags.length >= 4 && imgsNoLazy.length > imgTags.length / 2) {
-    deduct(2);
+    deduct(scalePoints(2));
     addIssue({
       id: "lazy-load",
       category: "speed",
       title: "Most images are not lazy-loaded",
-      impactPoints: 2,
+      impactPoints: scalePoints(2),
       evidence: [
         `${imgsNoLazy.length} of ${imgTags.length} images have neither loading="lazy" nor fetchpriority="high", so the browser downloads them all up front.`,
       ],
@@ -754,7 +844,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   }
 
   if (thirdPartyDomains.length > 3) {
-    const points = thirdPartyDomains.length <= 6 ? 3 : 6;
+    const points = scalePoints(thirdPartyDomains.length <= 6 ? 3 : 6);
     deduct(points);
     addIssue({
       id: "third-party",
@@ -793,7 +883,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
 
   const bigScripts = measured.filter((r) => r.type === "script" && (r.bytes ?? 0) > 250_000);
   if (bigScripts.length > 0) {
-    const points = Math.min(8, 2 + bigScripts.length * 2);
+    const points = scalePoints(Math.min(8, 2 + bigScripts.length * 2));
     deduct(points);
     addIssue({
       id: "big-scripts",
@@ -1065,7 +1155,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
       id: "image-dimensions",
       category: "speed",
       title: "Images without width/height (layout shift risk)",
-      impactPoints: Math.min(3, 1 + Math.floor(imgsNoDimensions.length / 4)),
+      impactPoints: scalePoints(Math.min(3, 1 + Math.floor(imgsNoDimensions.length / 4))),
       evidence: [
         `${imgsNoDimensions.length} of ${imgTags.length} images have no width/height attributes, so the browser cannot reserve space before they load.`,
       ],
@@ -1075,7 +1165,7 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
         "Or set aspect-ratio in CSS on image containers.",
       ],
     });
-    deduct(Math.min(3, 1 + Math.floor(imgsNoDimensions.length / 4)));
+    deduct(scalePoints(Math.min(3, 1 + Math.floor(imgsNoDimensions.length / 4))));
   }
 
   seoCheck(
@@ -1164,6 +1254,85 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
   issues.sort((a, b) => b.impactPoints - a.impactPoints);
   const resources = [...measured].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1));
 
+  // Image inventory with thumbnails data + modeled download times.
+  const network = DEVICE_NETWORK[device];
+  const measuredByUrl = new Map(measured.map((r) => [r.url, r]));
+  const images: ImageInfo[] = [];
+  for (const tag of imgTags) {
+    const srcset = attr(tag, "srcset");
+    const rawSrc =
+      attr(tag, "src") ?? (srcset ? srcset.split(",")[0]?.trim().split(/\s+/)[0] : null);
+    if (!rawSrc || rawSrc.startsWith("data:")) continue;
+    let abs: URL;
+    try {
+      abs = new URL(rawSrc, finalUrl);
+      assertPublicHost(abs);
+    } catch {
+      continue;
+    }
+    const resource = measuredByUrl.get(abs.toString());
+    const bytes = resource?.bytes ?? null;
+    const formatMatch = abs.pathname.match(/\.([a-z0-9]+)$/i);
+    const existingImage = images.find((img) => img.url === abs.toString());
+    if (existingImage) {
+      existingImage.count++;
+      continue;
+    }
+    images.push({
+      count: 1,
+      url: abs.toString(),
+      alt: attr(tag, "alt"),
+      width: attr(tag, "width"),
+      height: attr(tag, "height"),
+      loading: attr(tag, "loading"),
+      fetchPriority: attr(tag, "fetchpriority"),
+      format: formatMatch ? (formatMatch[1] ?? "").toLowerCase() : "unknown",
+      bytes,
+      estDownloadMs: bytes !== null ? Math.round(bytes / network.bytesPerMs + network.rttMs) : null,
+    });
+  }
+  // LCP element is in the first viewport: lazy-loaded images are normally
+  // below the fold, so they are excluded unless marked fetchpriority=high.
+  const lcpImage =
+    images.find((img) => (img.fetchPriority ?? "").toLowerCase() === "high") ??
+    [...images.slice(0, 6)]
+      .filter((img) => img.bytes !== null && (img.loading ?? "").toLowerCase() !== "lazy")
+      .sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0))[0] ??
+    images.find((img) => (img.loading ?? "").toLowerCase() !== "lazy") ??
+    null;
+
+  // Modeled load times on this device profile's network.
+  const transferMs = totalWeight / network.bytesPerMs;
+  metrics.estLoadMs = Math.round(
+    page.ttfbMs + transferMs + (metrics.requestCount * network.rttMs) / 6,
+  );
+  metrics.estLcpMs = lcpImage
+    ? Math.round(
+        page.ttfbMs +
+          renderBlocking.reduce((sum, r) => sum + (r.bytes ?? 0), 0) / network.bytesPerMs +
+          (lcpImage.bytes ?? 0) / network.bytesPerMs,
+      )
+    : null;
+
+  const headingOutline = [...html.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi)]
+    .map((m) => ({
+      level: Number(m[1]),
+      text: decodeEntities((m[2] ?? "").replace(/<[^>]+>/g, " ")).slice(0, 120),
+    }))
+    .filter((h) => h.text.length > 0)
+    .slice(0, 40);
+  const ogImageRaw = metaContent(html, "og:image", "property");
+  let ogImage: string | null = null;
+  if (ogImageRaw) {
+    try {
+      const abs = new URL(ogImageRaw, finalUrl);
+      assertPublicHost(abs);
+      ogImage = abs.toString();
+    } catch {
+      ogImage = null;
+    }
+  }
+
   return {
     inputUrl: input.toString(),
     finalUrl: page.finalUrl,
@@ -1174,5 +1343,38 @@ export async function runCheck(rawUrl: string): Promise<CheckResult> {
     issues,
     seoChecks,
     resources,
+    images,
+    lcpImage,
+    seoDetail: { headings: headingOutline, ogImage },
+  };
+}
+
+/**
+ * Full check: measures the page separately as mobile and desktop (each with
+ * its device user agent and network model), sharing resource-size probes
+ * between profiles. Headline scores are the mobile profile, like Google.
+ */
+export async function runCheck(rawUrl: string): Promise<CheckResult> {
+  const cache = new Map<string, { bytes: number | null; durationMs: number }>();
+  const mobile = await measureOnce(rawUrl, "mobile", cache);
+  const desktop = await measureOnce(rawUrl, "desktop", cache);
+  const profileOf = (
+    device: Device,
+    result: Omit<CheckResult, "profiles">,
+  ): DeviceProfile => ({
+    device,
+    speedScore: result.speedScore,
+    metrics: result.metrics,
+    issues: result.issues.filter((issue) => issue.category === "speed"),
+    resources: result.resources,
+    images: result.images,
+    lcpImage: result.lcpImage,
+  });
+  return {
+    ...mobile,
+    profiles: {
+      mobile: profileOf("mobile", mobile),
+      desktop: profileOf("desktop", desktop),
+    },
   };
 }
