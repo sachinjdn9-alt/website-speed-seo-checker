@@ -59,6 +59,21 @@ function hostOf(url: string): string {
   }
 }
 
+function SafeImg({ src, alt, className, style }: { src: string; alt: string; className?: string; style?: React.CSSProperties }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <div className={`img-fallback ${className ?? ""}`} style={style} role="img" aria-label={alt}>
+        Preview image could not be loaded from the checked site.
+      </div>
+    );
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt={alt} className={className} style={style} loading="lazy" onError={() => setFailed(true)} />
+  );
+}
+
 function ScoreGauge({ score, label, icon }: { score: number; label: string; icon: ReactNode }) {
   const r = 54;
   const circumference = 2 * Math.PI * r;
@@ -1170,18 +1185,16 @@ function AdvancedSections({
   return (
     <>
       {(previewImage || lcp) && (
-        <div className="grid-2">
+        <div className={`grid-2${previewImage && lcp ? "" : " single"}`}>
           {previewImage && (
             <div className="card preview-card">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
+              <SafeImg
                 src={previewImage}
                 alt={
                   screenshot
                     ? `Google Lighthouse screenshot of ${hostOf(result.finalUrl)} on ${strategy}`
                     : `Social preview image of ${hostOf(result.finalUrl)}`
                 }
-                loading="lazy"
               />
               <p className="muted small" style={{ padding: "12px 16px", margin: 0 }}>
                 {screenshot
@@ -1195,16 +1208,14 @@ function AdvancedSections({
               <h3 className="section">
                 <ImageIcon size={20} style={{ color: "var(--accent)" }} aria-hidden /> Likely LCP image ({strategy})
               </h3>
-              <div style={{ display: "flex", gap: 16, marginTop: 12 }}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginTop: 12 }}>
+                <SafeImg
                   src={lcp.url}
                   alt={lcp.alt ?? "Likely largest contentful paint image"}
-                  loading="lazy"
-                  style={{ width: 96, height: 96, objectFit: "contain", borderRadius: 12, background: "var(--surface-2)", flexShrink: 0 }}
+                  style={{ width: 96, height: 96, minHeight: 96, objectFit: "contain", borderRadius: 12, background: "var(--surface-2)", flexShrink: 0 }}
                 />
-                <div style={{ minWidth: 0, fontSize: 14 }}>
-                  <p className="mono truncate" style={{ fontSize: 12, margin: 0 }} title={lcp.url}>
+                <div style={{ minWidth: 0, flex: "1 1 200px", fontSize: 14 }}>
+                  <p className="mono" style={{ fontSize: 12, margin: 0, overflowWrap: "anywhere" }} title={lcp.url}>
                     {lcp.url}
                   </p>
                   <p className="mono" style={{ margin: "6px 0 0" }}>
@@ -1268,7 +1279,7 @@ function AdvancedSections({
                   <div className="wf-bar">
                     <div
                       style={{
-                        width: `${Math.max(2, (ms / maxMs) * 100)}%`,
+                        width: `${Math.min(100, Math.max(2, (ms / maxMs) * 100))}%`,
                         background: typeColor[r.type] ?? "#94a3b8",
                       }}
                     />
@@ -1289,8 +1300,7 @@ function AdvancedSections({
           <div className="image-grid">
             {images.slice(0, 24).map((img) => (
               <figure key={img.url}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={img.url} alt={img.alt ?? ""} loading="lazy" />
+                <SafeImg src={img.url} alt={img.alt ?? ""} style={{ width: "100%", height: 112, minHeight: 112, objectFit: "contain" }} />
                 <figcaption>
                   <span className="mono truncate" title={img.url}>
                     {img.url.split("/").pop()}
@@ -1345,7 +1355,7 @@ function AdvancedSections({
             {result.seoDetail.headings.length > 0 ? (
               <ul className="heading-outline">
                 {result.seoDetail.headings.map((h, i) => (
-                  <li key={i} style={{ paddingLeft: (h.level - 1) * 16 }}>
+                  <li key={i} style={{ paddingLeft: Math.min(h.level - 1, 3) * 12 }}>
                     <span className="mono" style={{ color: "var(--accent)", fontWeight: 600, fontSize: 12 }}>H{h.level}</span>
                     <span style={{ fontWeight: h.level === 1 ? 600 : 400 }}>{h.text}</span>
                   </li>

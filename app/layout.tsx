@@ -1,8 +1,13 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
 
-const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://shiviteq.co.in";
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "https://speed.shiviteq.co.in";
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+};
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -31,6 +36,7 @@ export const metadata: Metadata = {
     description:
       "Free speed + SEO scores measured live from your real page. Pro report: exact impact and step-by-step fixes.",
   },
+  alternates: { canonical: "/" },
   robots: { index: true, follow: true },
 };
 
