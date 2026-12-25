@@ -580,7 +580,7 @@ export default function Home() {
   async function copySummary() {
     if (!result) return;
     const high = result.issues.filter((i) => i.impact === "high").length;
-    const text = `${hostOf(result.finalUrl)} — Speed ${result.speedScore}/100, SEO ${result.seoScore}/100. TTFB ${result.metrics.ttfbMs}ms, page weight ${formatBytes(result.metrics.totalWeightBytes)}, ${result.issues.length} issues found (${high} high impact). Checked with Shiviteq Speed & SEO Checker.`;
+    const text = `${hostOf(result.finalUrl)} — Speed ${result.speedScore}/100, SEO ${result.seoScore}/100. TTFB ${result.metrics.ttfbMs}ms, page weight ${formatBytes(result.metrics.totalWeightBytes)}, ${result.issues.length + (result.seoIssueCount ?? 0)} issues found (${high} high impact). Checked with Shiviteq Speed & SEO Checker.`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -593,6 +593,7 @@ export default function Home() {
   const profile = result ? result.profiles[strategy] : null;
   const speedIssues = profile?.issues ?? result?.issues.filter((i) => i.category === "speed") ?? [];
   const seoIssues = result?.issues.filter((i) => i.category === "seo") ?? [];
+  const seoIssueCount = result?.seoIssueCount ?? seoIssues.length;
   const visibleIssues = [...speedIssues, ...seoIssues];
   const highCount = visibleIssues.filter((i) => i.impact === "high").length;
   const m = profile?.metrics ?? result?.metrics;
@@ -649,8 +650,7 @@ export default function Home() {
                 </button>
               </div>
               <p className="auth-sub">
-                A free account unlocks the detailed report (exact evidence + fix steps),
-                saved check history and PDF export.
+                Speed detail is free. A free account with a genuine email unlocks detailed SEO, saved check history and PDF export. Temporary email addresses are not allowed.
               </p>
               {!accountsConfigured && (
                 <p className="form-error" role="alert">
@@ -737,8 +737,7 @@ export default function Home() {
           </p>
           <h1>How fast is your website — and can Google find it?</h1>
           <p className="sub">
-            Enter any URL for a free speed score and SEO score, measured live from the real page. The Pro
-            report then shows exactly what is impacting your site and how to fix every issue, step by step.
+            Enter any URL for free speed detail and an SEO score, measured live from the real page. Create a free account to see detailed SEO findings and fixes.
           </p>
           <form className="check-form" onSubmit={onSubmit} noValidate>
             <label htmlFor="site-url">Website URL</label>
@@ -781,7 +780,7 @@ export default function Home() {
               <p className="free-note" role="status">
                 {freeRemaining > 0
                   ? `${freeRemaining} free check${freeRemaining === 1 ? "" : "s"} left without an account. After that, a free account keeps checking unlimited.`
-                  : "Your free checks are used. Create a free account to keep checking unlimited, with detailed fixes, history and PDF."}
+                  : "Your free checks are used. Create a free account to keep checking unlimited, with detailed SEO, history and PDF."}
               </p>
             )}
             {urlError && (
@@ -806,7 +805,7 @@ export default function Home() {
               <Check size={16} className="ok" aria-hidden /> Measured live from your real page
             </span>
             <span>
-              <Check size={16} className="ok" aria-hidden /> Detailed report, history + PDF with a free account
+              <Check size={16} className="ok" aria-hidden /> Detailed SEO, history + PDF with a free account
             </span>
             <button
               type="button"
@@ -896,9 +895,9 @@ export default function Home() {
                   <p className="muted small" style={{ textAlign: "center", margin: "12px 0 0" }}>Shiviteq own measurement engine — live fetch, resource sizing, cache/compression/DOM analysis. Modeled FCP/LCP are estimates, not Google scores.</p>
 
                   <p className="verdict">
-                    {result.issues.length === 0
+                    {speedIssues.length + seoIssueCount === 0
                       ? "No significant issues found — this page is in great shape."
-                      : `Found ${visibleIssues.length} issue${visibleIssues.length !== 1 ? "s" : ""} (${highCount} high impact): ${speedIssues.length} affecting ${strategy} speed, ${seoIssues.length} affecting SEO. The free list below names them; ${detailLocked ? "log in with a free account to see" : "the detailed report below shows"} the exact cause and fix for each.`}
+                      : `Found ${speedIssues.length} ${strategy} speed issue${speedIssues.length !== 1 ? "s" : ""} with exact causes and fixes shown free below, plus ${seoIssueCount} SEO issue${seoIssueCount !== 1 ? "s" : ""}. ${detailLocked ? "Your SEO score is free; create a free account to see detailed SEO findings and fixes." : "Detailed SEO findings and fixes are shown below."}`}
                   </p>
 
                   <div className="metrics">
@@ -969,77 +968,101 @@ export default function Home() {
                     <Metric label="Est. FCP" value={`${(m.estFcpMs / 1000).toFixed(1)}s`} hint="Modeled first content paint" tone={m.estFcpMs <= 1800 ? "good" : m.estFcpMs <= 3000 ? "warn" : "bad"} />
                     <Metric label="DOM / inline code" value={`${m.domNodes} / ${formatBytes(m.inlineScriptStyleBytes)}`} hint={`${m.weakCacheResources} weak-cache · ${m.uncompressedTextResources} uncompressed text`} tone={m.domNodes <= 1500 ? "good" : "warn"} />
                   </div>
-                  <AdvancedSections result={result} strategy={strategy} />
+                  <AdvancedSections result={result} strategy={strategy} seoLocked={detailLocked} />
 
                 </div>
 
-                {result.issues.length > 0 && (
+                {(speedIssues.length > 0 || seoIssueCount > 0) && (
                   <div className="grid-2">
                     <IssueList
                       title="Speed issues"
                       icon={<Zap size={20} style={{ color: "var(--accent)" }} aria-hidden />}
                       issues={speedIssues}
                     />
-                    <IssueList
-                      title="SEO issues"
-                      icon={<Search size={20} style={{ color: "var(--accent)" }} aria-hidden />}
-                      issues={seoIssues}
-                    />
+                    {detailLocked ? (
+                      <section aria-label="SEO issues locked" className="card seo-locked-card">
+                        <h3 className="section">
+                          <Search size={20} style={{ color: "var(--accent)" }} aria-hidden /> SEO issues <span className="count-chip">{seoIssueCount}</span>
+                        </h3>
+                        <p className="muted small" style={{ lineHeight: 1.6 }}>
+                          <Lock size={14} aria-hidden /> Your SEO score above is free. Detailed SEO issues,
+                          checklist, keyword strength, headings and fixes unlock after creating a free
+                          account with a genuine email.
+                        </p>
+                        <button
+                          type="button"
+                          className="btn-lime seo-locked-cta"
+                          onClick={() => {
+                            setAuthMode("register");
+                            setAuthError("");
+                            setAuthOpen(true);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }}
+                        >
+                          <User size={18} aria-hidden /> Create free account for detailed SEO
+                        </button>
+                      </section>
+                    ) : (
+                      <IssueList
+                        title="SEO issues"
+                        icon={<Search size={20} style={{ color: "var(--accent)" }} aria-hidden />}
+                        issues={seoIssues}
+                      />
+                    )}
                   </div>
                 )}
 
-                <section aria-label="SEO checklist" className="card" style={{ marginTop: 24 }}>
-                  <h3 className="section">
-                    <ShieldCheck size={20} style={{ color: "var(--accent)" }} aria-hidden /> SEO checklist
-                  </h3>
-                  <p className="muted small" style={{ margin: "6px 0 0" }}>
-                    {result.seoChecks.filter((c) => c.status === "pass").length} of {result.seoChecks.length}{" "}
-                    checks passing · ~{m.wordCount} words · {m.internalLinks} internal links
-                  </p>
-                  <ul className="checklist">
-                    {result.seoChecks.map((c) => (
-                      <li key={c.id}>
-                        <span
-                          className="status-dot"
-                          style={{
-                            background: `color-mix(in srgb, ${c.status === "pass" ? "var(--good)" : c.status === "warn" ? "var(--warn)" : "var(--bad)"} 15%, transparent)`,
-                          }}
-                        >
-                          {c.status === "pass" ? (
-                            <Check size={14} style={{ color: "var(--good)" }} aria-hidden />
-                          ) : c.status === "warn" ? (
-                            <AlertTriangle size={14} style={{ color: "var(--warn)" }} aria-hidden />
-                          ) : (
-                            <X size={14} style={{ color: "var(--bad)" }} aria-hidden />
-                          )}
-                        </span>
-                        <span style={{ minWidth: 0 }}>
-                          <span style={{ fontWeight: 500 }}>{c.label}</span>
-                          <span className="detail" title={c.detail}>
-                            {c.detail}
-                          </span>
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-
-                {result.advancedSeo && <AdvancedSeoSection result={result} />}
+                {!detailLocked && (
+                  <>
+                    <section aria-label="SEO checklist" className="card" style={{ marginTop: 24 }}>
+                      <h3 className="section">
+                        <ShieldCheck size={20} style={{ color: "var(--accent)" }} aria-hidden /> SEO checklist
+                      </h3>
+                      <p className="muted small" style={{ margin: "6px 0 0" }}>
+                        {result.seoChecks.filter((c) => c.status === "pass").length} of {result.seoChecks.length}{" "}
+                        checks passing · ~{m.wordCount} words · {m.internalLinks} internal links
+                      </p>
+                      <ul className="checklist">
+                        {result.seoChecks.map((c) => (
+                          <li key={c.id}>
+                            <span
+                              className="status-dot"
+                              style={{
+                                background: `color-mix(in srgb, ${c.status === "pass" ? "var(--good)" : c.status === "warn" ? "var(--warn)" : "var(--bad)"} 15%, transparent)`,
+                              }}
+                            >
+                              {c.status === "pass" ? (
+                                <Check size={14} style={{ color: "var(--good)" }} aria-hidden />
+                              ) : c.status === "warn" ? (
+                                <AlertTriangle size={14} style={{ color: "var(--warn)" }} aria-hidden />
+                              ) : (
+                                <X size={14} style={{ color: "var(--bad)" }} aria-hidden />
+                              )}
+                            </span>
+                            <span style={{ minWidth: 0 }}>
+                              <span style={{ fontWeight: 500 }}>{c.label}</span>
+                              <span className="detail" title={c.detail}>
+                                {c.detail}
+                              </span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                    {result.advancedSeo && <AdvancedSeoSection result={result} />}
+                  </>
+                )}
 
                 <section id="pro-report" aria-label="Detailed report" className="pro">
                   <div className="pro-head">
                     <div>
                       <h3>
-                        <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Detailed report
+                        <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> {detailLocked ? "Free speed fixes + detailed SEO account" : "Detailed report"}
                       </h3>
                       <p className="pro-sub">
-                        Exactly what is impacting {hostOf(result.finalUrl)} — the specific files, tags and values
-                        we measured — and the step-by-step fix for every issue, in priority order.
                         {detailLocked
-                          ? " Free with an account, with saved history and PDF export."
-                          : currentReportId
-                            ? " Saved to your account history."
-                            : ""}
+                          ? `Exact speed evidence and step-by-step speed fixes for ${hostOf(result.finalUrl)} are free below. Detailed SEO, saved history and PDF export unlock with a genuine free account.`
+                          : `Exactly what is impacting ${hostOf(result.finalUrl)}, with step-by-step fixes in priority order.${currentReportId ? " Saved to your account history." : ""}`}
                       </p>
                     </div>
                     {unlocked && (
@@ -1060,14 +1083,15 @@ export default function Home() {
                     )}
                   </div>
 
-                  {!unlocked ? (
+                  <DetailedReport result={result} device={strategy} includeSeo={unlocked} />
+                  {!unlocked && (
                     <>
                       <ul className="pro-features">
                         {[
-                          "Exact evidence: the heaviest files, missing tags, real values",
-                          "Why each issue hurts speed or rankings",
-                          "Step-by-step fix instructions you can hand to a developer",
-                          "Prioritised action plan, saved history + PDF export",
+                          "Detailed SEO issues, checklist and keyword strength",
+                          "SEO evidence: missing tags, headings, links and real values",
+                          "Step-by-step SEO fix instructions",
+                          "Saved history + PDF export with your account",
                         ].map((line) => (
                           <li key={line}>
                             <Sparkles size={16} style={{ color: "var(--lime-bright)", flexShrink: 0, marginTop: 2 }} aria-hidden />
@@ -1134,8 +1158,6 @@ export default function Home() {
                         </form>
                       )}
                     </>
-                  ) : (
-                    <DetailedReport result={result} device={strategy} />
                   )}
                 </section>
               </section>
@@ -1144,8 +1166,8 @@ export default function Home() {
                 {[
                   {
                     icon: <Gauge size={24} className="accent-icon" aria-hidden />,
-                    title: "Free speed + SEO scores",
-                    body: "Live measurement of server response, page weight, requests, and 20 on-page SEO checks — in seconds, no sign-up.",
+                    title: "Free speed detail + SEO score",
+                    body: "Live server response, page weight, requests, waterfall and exact speed fixes, plus your SEO score — no sign-up for speed detail.",
                   },
                   {
                     icon: <Search size={24} className="accent-icon" aria-hidden />,
@@ -1155,7 +1177,7 @@ export default function Home() {
                   {
                     icon: <Wrench size={24} className="accent-icon" aria-hidden />,
                     title: "Step-by-step fixes",
-                    body: "Log in with a free account and every issue becomes clear fix steps you or your developer can follow, with saved history and PDF export.",
+                    body: "Create a free account with a genuine email for detailed SEO findings and fixes, saved history and PDF export.",
                   },
                 ].map((card) => (
                   <div className="card" key={card.title}>
@@ -1177,7 +1199,7 @@ export default function Home() {
                   For a quick health check in seconds.
                 </p>
                 <ul>
-                  {["Speed score + SEO score", "Server response, page weight, requests", "20-point SEO checklist + advanced keyword analysis", "Issue list ranked by impact"].map(
+                  {["Full speed detail + exact speed fixes", "SEO score", "Server response, page weight, requests and waterfall", "Speed issue list ranked by impact"].map(
                     (line) => (
                       <li key={line}>
                         <Check size={16} style={{ color: "var(--good)", flexShrink: 0, marginTop: 2 }} aria-hidden />
@@ -1199,7 +1221,7 @@ export default function Home() {
               </div>
               <div className="plan-pro">
                 <h3>
-                  <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Free account — detailed report
+                  <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Free account — detailed SEO
                 </h3>
                 <p className="small" style={{ color: "#cbd5e1", margin: "4px 0 0" }}>
                   For owners who want the fix, not just the score.
@@ -1207,8 +1229,8 @@ export default function Home() {
                 <ul>
                   {[
                     "Everything in Free",
-                    "Exact evidence for every issue — files, tags, values",
-                    "Why it matters + step-by-step fix instructions",
+                    "Detailed SEO checklist + keyword strength",
+                    "SEO evidence and step-by-step SEO fixes",
                     "Heaviest-resources breakdown",
                     "Prioritised action plan + PDF export",
                     "Saved check history in your account",
@@ -1364,7 +1386,7 @@ function IssueList({ title, icon, issues }: { title: string; icon: ReactNode; is
               <span style={{ minWidth: 0 }}>
                 <span className="t">{issue.title}</span>
                 <span className="lock-note">
-                  <Lock size={12} aria-hidden /> Exact cause + fix in detailed report
+                  {issue.category === "speed" ? "Exact cause + fix shown free below" : "Detailed SEO unlocks with a free account"}
                 </span>
               </span>
               <ImpactBadge issue={issue} />
@@ -1422,10 +1444,10 @@ function DetailedIssueCard({ issue, defaultOpen }: { issue: Issue; defaultOpen: 
   );
 }
 
-function DetailedReport({ result, device }: { result: CheckResult; device: "mobile" | "desktop" }) {
+function DetailedReport({ result, device, includeSeo }: { result: CheckResult; device: "mobile" | "desktop"; includeSeo: boolean }) {
   const allIssues = [
     ...result.profiles[device].issues,
-    ...result.issues.filter((i) => i.category === "seo"),
+    ...(includeSeo ? result.issues.filter((i) => i.category === "seo") : []),
   ].sort((a, b) => b.impactPoints - a.impactPoints);
   const top = allIssues.slice(0, 5);
   return (
@@ -1483,7 +1505,9 @@ function DetailedReport({ result, device }: { result: CheckResult; device: "mobi
         </div>
       )}
       <p className="small" style={{ color: "#94a3b8", marginTop: 20 }}>
-        This detailed report is saved in your account history — download the PDF above to share it.
+        {includeSeo
+          ? "This detailed report is saved in your account history — download the PDF above to share it. "
+          : "Speed detail above is free. Detailed SEO, saved history and PDF export unlock with a genuine free account. "}
         Want Shiviteq to fix these issues for you? Visit{" "}
         <a href="https://shiviteq.co.in" target="_blank" rel="noreferrer" style={{ color: "#7dd3fc", fontWeight: 500 }}>
           shiviteq.co.in
@@ -1584,7 +1608,7 @@ function AdvancedSeoSection({ result }: { result: CheckResult }) {
   );
 }
 
-function AdvancedSections({ result, strategy }: { result: CheckResult; strategy: "mobile" | "desktop" }) {
+function AdvancedSections({ result, strategy, seoLocked }: { result: CheckResult; strategy: "mobile" | "desktop"; seoLocked: boolean }) {
   const [filter, setFilter] = useState<"all" | "image" | "script" | "style" | "font" | "other">("all");
   const profile = result.profiles[strategy];
   const resources = [...profile.resources].sort((a, b) => a.order - b.order);
@@ -1740,6 +1764,7 @@ function AdvancedSections({ result, strategy }: { result: CheckResult; strategy:
         </section>
       )}
 
+      {!seoLocked && (
       <section aria-label="SEO detail" className="card" style={{ marginTop: 24 }}>
         <h3 className="section">
           <Search size={20} style={{ color: "var(--accent)" }} aria-hidden /> SEO detail
@@ -1779,6 +1804,7 @@ function AdvancedSections({ result, strategy }: { result: CheckResult; strategy:
           </div>
         </div>
       </section>
+      )}
     </>
   );
 }

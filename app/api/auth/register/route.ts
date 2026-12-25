@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
+import { resolveMx } from "node:dns/promises";
 import {
   clientKey,
   createSessionCookie,
   hashPassword,
-  isValidEmail,
+  emailDomain,
+  genuineEmailProblem,
   normalizeEmail,
   passwordProblem,
   publicUser,
@@ -36,8 +38,35 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: captcha.error }, { status: captcha.status });
   }
   const email = normalizeEmail(body.email);
-  if (!isValidEmail(email)) {
-    return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
+  const emailProblem = genuineEmailProblem(email);
+  if (emailProblem) {
+    return NextResponse.json({ error: emailProblem }, { status: 400 });
+  }
+  // Genuine-account check: the domain must be able to receive mail.
+  // Definitive no-MX answers are rejected. Transient DNS failures do not
+  // lock out genuine users; syntax + disposable-domain + reCAPTCHA and
+  // rate limits still apply.
+  try {
+    const mx = await Promise.race([
+      resolveMx(emailDomain(email)),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Object.assign(new Error("MX lookup timed out"), { code: "ETIMEOUT" })), 3000),
+      ),
+    ]);
+    if (!mx.length || mx.every((record) => !record.exchange || record.exchange === ".")) {
+      return NextResponse.json(
+        { error: "That email domain cannot receive mail. Please use a genuine personal or business email." },
+        { status: 400 },
+      );
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOTFOUND" || code === "ENODATA") {
+      return NextResponse.json(
+        { error: "That email domain cannot receive mail. Please use a genuine personal or business email." },
+        { status: 400 },
+      );
+    }
   }
   const problem = passwordProblem(body.password);
   if (problem) return NextResponse.json({ error: problem }, { status: 400 });

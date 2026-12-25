@@ -198,13 +198,16 @@ export interface CheckResult {
   metrics: Metrics;
   issues: Issue[];
   seoChecks: SeoCheck[];
+  /** Count only for anonymous responses; detailed SEO issues are account-only. */
+  seoIssueCount?: number;
   /** Heaviest measured resources first (mobile profile). */
   resources: ResourceInfo[];
   images: ImageInfo[];
   lcpImage: ImageInfo | null;
   seoDetail: SeoDetail;
   /** Advanced own-engine SEO analysis (keyword strength, content, links, structure). */
-  advancedSeo: AdvancedSeo;
+  /** Null in anonymous responses: detailed SEO is account-only. */
+  advancedSeo: AdvancedSeo | null;
   /** Separate mobile and desktop measurements. */
   profiles: { mobile: DeviceProfile; desktop: DeviceProfile };
 }

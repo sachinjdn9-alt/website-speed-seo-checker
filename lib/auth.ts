@@ -22,8 +22,58 @@ export function normalizeEmail(raw: unknown): string {
   return typeof raw === "string" ? raw.trim().toLowerCase() : "";
 }
 
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  "10minutemail.com", "10minutemail.net", "dispostable.com", "dropmail.me",
+  "emailondeck.com", "fakeinbox.com", "getairmail.com", "getnada.com",
+  "guerrillamail.com", "guerrillamail.net", "guerrillamail.org",
+  "inboxkitten.com", "mailcatch.com", "maildrop.cc", "mailinator.com",
+  "mailinator.net", "mailnesia.com", "mintemail.com", "moakt.com",
+  "mohmal.com", "mytemp.email", "sharklasers.com", "spam4.me",
+  "spamgourmet.com", "temp-mail.org", "tempail.com", "tempmail.com",
+  "tempmail.net", "tempmailo.com", "throwawaymail.com", "trashmail.com",
+  "yopmail.com", "yopmail.fr", "yopmail.net",
+]);
+const RESERVED_EMAIL_DOMAINS = new Set([
+  "example.com", "example.net", "example.org", "invalid", "localhost",
+  "test.com", "test.net", "test.org",
+]);
+
+export function emailDomain(email: string): string {
+  return email.slice(email.lastIndexOf("@") + 1).toLowerCase();
+}
+
+export function isDisposableEmail(email: string): boolean {
+  const domain = emailDomain(email);
+  return [...DISPOSABLE_EMAIL_DOMAINS].some(
+    (blocked) => domain === blocked || domain.endsWith(`.${blocked}`),
+  );
+}
+
 export function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254;
+  if (!email || email.length > 254 || email !== email.trim().toLowerCase()) return false;
+  const at = email.lastIndexOf("@");
+  if (at <= 0 || at !== email.indexOf("@")) return false;
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
+  if (local.length > 64 || domain.length > 253) return false;
+  // Conservative, genuine-mailbox syntax: no leading/trailing/consecutive dots,
+  // no spaces or shell/header punctuation, and a real-looking public domain.
+  if (!/^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/.test(local)) return false;
+  const labels = domain.split(".");
+  if (labels.length < 2) return false;
+  if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return false;
+  const tld = labels[labels.length - 1];
+  if (!/^[a-z]{2,63}$/.test(tld)) return false;
+  if (RESERVED_EMAIL_DOMAINS.has(domain) || domain.endsWith(".invalid") || domain.endsWith(".test") || domain.endsWith(".local")) return false;
+  return true;
+}
+
+export function genuineEmailProblem(email: string): string | null {
+  if (!isValidEmail(email)) return "Enter a valid email address.";
+  if (isDisposableEmail(email)) {
+    return "Please use a genuine personal or business email. Temporary/disposable email addresses are not allowed.";
+  }
+  return null;
 }
 
 export function passwordProblem(password: unknown): string | null {

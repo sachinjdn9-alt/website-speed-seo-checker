@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { clientKey, isValidEmail, normalizeEmail, rateLimited, sameOrigin } from "@/lib/auth";
+import { clientKey, genuineEmailProblem, normalizeEmail, rateLimited, sameOrigin } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -25,8 +25,9 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
-  if (!isValidEmail(email)) {
-    return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
+  const emailProblem = genuineEmailProblem(email);
+  if (emailProblem) {
+    return NextResponse.json({ error: emailProblem }, { status: 400 });
   }
 
   const lead = { email, url, at: new Date().toISOString() };

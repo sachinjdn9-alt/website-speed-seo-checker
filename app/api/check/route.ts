@@ -11,23 +11,47 @@ export const maxDuration = 60;
 export const runtime = "nodejs";
 
 /**
- * Free (anonymous) response: scores, metrics, checklist, advanced SEO and
- * issue titles. Exact evidence, why-it-matters and fix steps are the
- * detailed report, returned only to a logged-in account — enforced here on
- * the server, not just hidden in the UI.
+ * Free (anonymous) response: full speed detail (metrics, evidence, fixes,
+ * waterfall/resources/images) plus the SEO score only. Detailed SEO
+ * (SEO issues, checklist, keyword/content/link analysis, headings and
+ * snippet data) is returned only to a logged-in genuine account. This is
+ * enforced here on the server, not just hidden in the UI.
  *
  * Anonymous visitors get FREE_ANONYMOUS_CHECKS (2) checks, protected by
  * reCAPTCHA when its env keys are set. After that a free account is
  * required; logged-in users check without a quota.
  */
-function redactDetail(result: CheckResult): CheckResult {
-  const redact = (issue: Issue): Issue => ({ ...issue, evidence: [], why: "", fix: [] });
+function redactSeoDetail(result: CheckResult): CheckResult {
+  const speedOnly = (issues: Issue[]) => issues.filter((issue) => issue.category === "speed");
+  const redactMetrics = <T extends CheckResult["metrics"]>(metrics: T): T => ({
+    ...metrics,
+    wordCount: 0,
+    internalLinks: 0,
+    externalLinks: 0,
+    pageTitle: null,
+    metaDescription: null,
+    robotsTxtFound: false,
+    sitemapFound: false,
+  });
   return {
     ...result,
-    issues: result.issues.map(redact),
+    metrics: redactMetrics(result.metrics),
+    issues: speedOnly(result.issues),
+    seoIssueCount: result.issues.filter((issue) => issue.category === "seo").length,
+    seoChecks: [],
+    seoDetail: { headings: [], ogImage: null },
+    advancedSeo: null,
     profiles: {
-      mobile: { ...result.profiles.mobile, issues: result.profiles.mobile.issues.map(redact) },
-      desktop: { ...result.profiles.desktop, issues: result.profiles.desktop.issues.map(redact) },
+      mobile: {
+        ...result.profiles.mobile,
+        metrics: redactMetrics(result.profiles.mobile.metrics),
+        issues: speedOnly(result.profiles.mobile.issues),
+      },
+      desktop: {
+        ...result.profiles.desktop,
+        metrics: redactMetrics(result.profiles.desktop.metrics),
+        issues: speedOnly(result.profiles.desktop.issues),
+      },
     },
   };
 }
@@ -70,7 +94,7 @@ export async function POST(request: Request) {
     if (!claim.allowed) {
       return NextResponse.json(
         {
-          error: `You have used your ${FREE_ANONYMOUS_CHECKS} free checks. Create a free account to keep checking, with the detailed report, history and PDF export.`,
+          error: `You have used your ${FREE_ANONYMOUS_CHECKS} free checks. Create a free account to keep checking, with detailed SEO, history and PDF export.`,
           signupRequired: true,
           freeChecksRemaining: 0,
         },
@@ -83,7 +107,7 @@ export async function POST(request: Request) {
     const result = await runCheck(url);
     if (!user) {
       const response = NextResponse.json({
-        result: redactDetail(result),
+        result: redactSeoDetail(result),
         engine: "shiviteq-own-v2",
         detailLocked: true,
         reportId: null,

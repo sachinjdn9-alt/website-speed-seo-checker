@@ -4,7 +4,7 @@
 //   CHECKER_DATA_FILE=/tmp/checker-test.json npm run start -- -p 3100
 //   BASE_URL=http://127.0.0.1:3100 npm run test:smoke
 //
-// Verifies: anonymous detail redaction, 2-free-checks quota then
+// Verifies: anonymous speed detail free + detailed SEO redaction, 2-free-checks quota then
 // sign-up required, register/login/logout, saved history, owner-only
 // report + PDF access, advanced SEO fields. Run WITHOUT reCAPTCHA env
 // keys (captcha would correctly block these token-less requests).
@@ -47,11 +47,11 @@ function jar() {
 }
 
 const stamp = Date.now();
-const emailA = `smoke-a-${stamp}@example.com`;
-const emailB = `smoke-b-${stamp}@example.com`;
+const emailA = `smoke-a-${stamp}@gmail.com`;
+const emailB = `smoke-b-${stamp}@gmail.com`;
 const password = "smoke-test-password-1";
 
-// 1. Anonymous check: free summary only, detail redacted server-side.
+// 1. Anonymous check: speed detail free, detailed SEO redacted server-side.
 {
   const anon = jar();
   const res = await anon.fetch("/api/check", {
@@ -62,8 +62,19 @@ const password = "smoke-test-password-1";
   check("anonymous check succeeds", res.ok && Boolean(data.result), JSON.stringify(data).slice(0, 200));
   check("anonymous detailLocked", data.detailLocked === true);
   check(
-    "anonymous issue evidence redacted",
-    (data.result?.issues ?? []).every((issue) => issue.evidence.length === 0 && issue.fix.length === 0),
+    "anonymous issues are speed-only with free evidence/fixes",
+    (data.result?.issues ?? []).every((issue) => issue.category === "speed") &&
+      ((data.result?.issues ?? []).length === 0 ||
+        (data.result.issues[0].evidence.length > 0 && data.result.issues[0].fix.length > 0)),
+  );
+  check(
+    "anonymous detailed SEO withheld, score kept",
+    typeof data.result?.seoScore === "number" &&
+      data.result.advancedSeo === null &&
+      data.result.seoChecks.length === 0 &&
+      data.result.seoDetail.headings.length === 0 &&
+      data.result.metrics.pageTitle === null &&
+      typeof data.result.seoIssueCount === "number",
   );
   check("first free check leaves 1 remaining", data.freeChecksRemaining === 1,
     JSON.stringify(data.freeChecksRemaining));
@@ -101,12 +112,7 @@ const password = "smoke-test-password-1";
     afterBad.ok && afterBadData.freeChecksRemaining === 1,
     JSON.stringify(afterBadData).slice(0, 200));
 
-  check(
-    "advanced SEO present with honest ranking",
-    Boolean(data.result?.advancedSeo) &&
-      data.result.advancedSeo.ranking.status === "unavailable" &&
-      Array.isArray(data.result.advancedSeo.keywords),
-  );
+  check("anonymous advanced SEO absent", data.result?.advancedSeo === null);
 }
 
 // 2. Register user A, run a check, verify save + detail + PDF.
@@ -142,6 +148,23 @@ let reportId = null;
     (data2.result?.issues ?? []).some((issue) => issue.evidence.length > 0 && issue.fix.length > 0) ||
       (data2.result?.issues ?? []).length === 0,
   );
+  check(
+    "logged-in detailed SEO present with honest ranking",
+    Boolean(data2.result?.advancedSeo) &&
+      data2.result.advancedSeo.ranking.status === "unavailable" &&
+      Array.isArray(data2.result.advancedSeo.keywords) &&
+      data2.result.seoChecks.length > 0,
+  );
+  const disposable = await jar().fetch("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ email: `smoke-${stamp}@mailinator.com`, password }),
+  });
+  check("disposable email rejected (400)", disposable.status === 400);
+  const fake = await jar().fetch("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ email: "not-an-email", password }),
+  });
+  check("invalid email rejected (400)", fake.status === 400);
 
   const list = await (await userA.fetch("/api/reports")).json();
   check("saved history lists the report", (list.reports ?? []).some((r) => r.id === reportId));

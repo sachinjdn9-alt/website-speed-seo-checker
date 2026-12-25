@@ -8,17 +8,18 @@ Desktop** speed scores and metrics (each measured with that device's user agent
 and network model), an SEO score, measured server response time (TTFB), page
 weight, request counts, modeled load/LCP times, a resource **waterfall**
 (images/scripts/CSS/fonts with size and loading time), an **image inventory**
-with thumbnails, the likely **LCP image**, a page preview (og:image), a 20-point SEO checklist with Google-result
-preview and heading outline, and the issue list ranked by impact.
+with thumbnails, the likely **LCP image**, exact speed evidence and
+step-by-step speed fixes ranked by impact, plus the **SEO score**.
 
-**Detailed report (free account):** log in to see exactly what is impacting the
-site — the specific heavy files, missing tags and measured values — why each
-issue matters, and step-by-step fix instructions in priority order. Logged-in
-checks are saved to account history and exportable as a PDF (or Markdown).
-Anonymous checks get scores, metrics, the SEO checklist, advanced SEO and issue
-titles; evidence/fixes are withheld server-side until login. Anonymous visitors
-get **2 free checks** (enforced server-side, see below), then a free account is
-required; logged-in users check without a quota.
+**Detailed SEO (free genuine account):** create an account to see SEO issues,
+the 20-point checklist, Google-result preview, heading outline, advanced SEO
+and step-by-step SEO fixes. Logged-in checks are saved to account history and
+exportable as a PDF (or Markdown). Anonymous responses keep full speed detail
+but withhold detailed SEO server-side (only the SEO score and SEO issue count
+are returned). Anonymous visitors get **2 free checks** (enforced server-side,
+see below), then a free account is required; logged-in users check without a
+quota. Sign-up requires a genuine email: strict syntax, disposable/temporary
+domains blocked, mail-domain MX checked, and reCAPTCHA verified when keys set.
 
 **Advanced SEO (own engine):** keyword strength (on-page placement + frequency),
 content/readability, link profile, schema types, canonical/hreflang structure.
@@ -204,3 +205,17 @@ sender) — add before promoting accounts widely.
   scrypt-hashed, session tokens stored only as hashes, report/PDF access
   is owner-only. Still to add before wide promotion: password-reset
   email, and email verification if bot sign-ups appear despite captcha.
+
+
+## Free speed detail, account-only detailed SEO, responsive fix (26 Dec 2026)
+
+- Anonymous `/api/check` returns full speed detail (evidence, why, fixes,
+  waterfall, resources, images) and the SEO score/count only. SEO issues,
+  `seoChecks`, `advancedSeo`, headings/snippet/og data and SEO metrics are
+  stripped server-side until login.
+- Sign-up genuine-email checks: strict address/domain syntax, reserved and
+  disposable domains blocked, MX lookup for definitive no-mail domains, plus
+  existing reCAPTCHA (when env keys are set), rate limits and scrypt hashing.
+- Waterfall responsive fix: grid/flex tracks capped with `minmax(0, 1fr)` /
+  `min-width: 0`, bars capped at 100%, long filenames truncate/wrap, and no
+  horizontal scroll at 360/390/768 px (verified with headless screenshots).

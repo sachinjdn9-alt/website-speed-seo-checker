@@ -431,3 +431,84 @@ footer.site a:hover { text-decoration: underline; }
     transform-origin: left top;
   }
 }
+
+/* Responsive hardening: long resource names must never widen the page.
+   Grid/flex children default to min-width:auto, which let the waterfall
+   column size to the longest filename and pushed bars off-screen on
+   mobile. Every track/item below is capped to its container. */
+.card, .results, .grid-2 > *, .metrics > *, .image-grid > *,
+.checklist > *, .keyword-list > *, .detail-list > *, .pro-features > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.waterfall {
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+.waterfall > li {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.wf-head {
+  width: 100%;
+  max-width: 100%;
+}
+.wf-head .truncate {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-bar {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+.wf-bar > div {
+  max-width: 100%;
+}
+.image-grid figcaption .truncate,
+.snippet-title,
+.snippet-preview p,
+.heading-outline li span:last-child,
+.issue-list .t,
+.detail-toggle > span:first-child,
+.keyword-phrase,
+.resource-list .rurl,
+.evidence li {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.image-grid figcaption .truncate {
+  display: block;
+  max-width: 100%;
+}
+.seo-stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.seo-stats > div, .seo-stats dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.seo-locked-card p {
+  margin: 12px 0 0;
+}
+.seo-locked-cta {
+  margin-top: 16px;
+  width: auto;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+@media (max-width: 639px) {
+  .card { padding: 16px; }
+  .wf-head { flex-wrap: wrap; gap: 2px 8px; }
+  .wf-head .truncate { flex-basis: 100%; }
+  .filter-chip { padding: 8px 12px; }
+  .seo-locked-cta { width: 100%; }
+  .auth-cta-row .btn-lime { width: 100%; white-space: normal; }
+}
