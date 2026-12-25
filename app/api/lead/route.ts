@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { clientKey, isValidEmail, normalizeEmail, rateLimited, sameOrigin } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -6,16 +7,25 @@ export const runtime = "nodejs";
 // lead as JSON to a CRM / sheet / your own API; without it the lead is only
 // logged in the server console (visible in Vercel logs).
 export async function POST(request: Request) {
+  if (!sameOrigin(request)) {
+    return NextResponse.json({ error: "Cross-site request rejected." }, { status: 403 });
+  }
+  if (rateLimited(clientKey(request, "lead"), 10, 60 * 60 * 1000)) {
+    return NextResponse.json(
+      { error: "Too many requests. Please wait a while and try again." },
+      { status: 429 },
+    );
+  }
   let email = "";
   let url = "";
   try {
     const body = (await request.json()) as { email?: unknown; url?: unknown };
-    email = typeof body.email === "string" ? body.email.trim() : "";
-    url = typeof body.url === "string" ? body.url.trim() : "";
+    email = normalizeEmail(body.email);
+    url = typeof body.url === "string" ? body.url.trim().slice(0, 2048) : "";
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!isValidEmail(email)) {
     return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
   }
 

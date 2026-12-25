@@ -46,6 +46,9 @@ export interface ResourceInfo {
   durationMs: number;
   /** Position in document order (waterfall ordering). */
   order: number;
+  cacheControl: string | null;
+  contentEncoding: string | null;
+  contentType: string | null;
 }
 
 export interface ImageInfo {
@@ -82,6 +85,63 @@ export interface SeoDetail {
   ogImage: string | null;
 }
 
+export interface KeywordStrength {
+  phrase: string;
+  /** Occurrences in visible page text. */
+  count: number;
+  /** Occurrences as a percentage of visible words. */
+  densityPercent: number;
+  /** 0-100 on-page strength: frequency plus title/H1/meta/heading/URL/alt placement. */
+  strength: number;
+  inTitle: boolean;
+  inH1: boolean;
+  inMetaDescription: boolean;
+  inHeadings: boolean;
+  inUrl: boolean;
+  inImageAlt: boolean;
+}
+
+export interface AdvancedSeo {
+  /** Top keyword phrases by on-page strength (own-engine analysis, not search volume). */
+  keywords: KeywordStrength[];
+  content: {
+    wordCount: number;
+    paragraphCount: number;
+    sentenceCount: number;
+    avgSentenceWords: number;
+    /** Flesch reading-ease estimate from sentence length + syllable estimate. */
+    readingEase: number | null;
+    /** Visible text bytes as a percentage of HTML bytes. */
+    textToHtmlPercent: number;
+    headingCount: number;
+    h2Count: number;
+  };
+  links: {
+    internal: number;
+    external: number;
+    uniqueInternalTargets: number;
+    nofollow: number;
+    /** Anchors like "click here" / "read more" that carry no topic signal. */
+    genericAnchors: number;
+    topInternalTargets: { url: string; count: number }[];
+  };
+  structure: {
+    urlLength: number;
+    urlHasParameters: boolean;
+    canonicalSelfReferencing: boolean | null;
+    schemaTypes: string[];
+    hreflangCount: number;
+    openGraphComplete: boolean;
+  };
+  /**
+   * Actual Google ranking cannot be derived from on-page signals. It needs a
+   * dated ranking source (site-owner Search Console data or a rank dataset
+   * for a query, location and device), so it is reported as unavailable
+   * rather than guessed.
+   */
+  ranking: { status: "unavailable"; reason: string };
+}
+
 export interface Metrics {
   statusCode: number;
   https: boolean;
@@ -114,6 +174,18 @@ export interface Metrics {
   estLoadMs: number;
   /** Modeled largest-contentful-paint time, ms (null when no LCP image found). */
   estLcpMs: number | null;
+  estFcpMs: number;
+  domNodes: number;
+  inlineScriptStyleBytes: number;
+  thirdPartyBytes: number;
+  weakCacheResources: number;
+  uncompressedTextResources: number;
+  preconnectCount: number;
+  preloadCount: number;
+  /** Own-engine measurement wall time for this profile, ms. */
+  measureMs: number;
+  /** Network probes actually made (page + resources + robots/sitemap). */
+  probeCount: number;
 }
 
 export interface CheckResult {
@@ -131,6 +203,8 @@ export interface CheckResult {
   images: ImageInfo[];
   lcpImage: ImageInfo | null;
   seoDetail: SeoDetail;
+  /** Advanced own-engine SEO analysis (keyword strength, content, links, structure). */
+  advancedSeo: AdvancedSeo;
   /** Separate mobile and desktop measurements. */
   profiles: { mobile: DeviceProfile; desktop: DeviceProfile };
 }
@@ -170,6 +244,14 @@ export function normalizeUrl(raw: string): URL {
 
 function assertPublicHost(url: URL): void {
   const host = url.hostname.toLowerCase();
+  // Only standard web ports, and never embedded credentials: the checker
+  // must not become a port scanner or carry someone else's login.
+  if (url.username || url.password) {
+    throw new Error("URLs with a username or password cannot be checked.");
+  }
+  if (url.port && url.port !== "80" && url.port !== "443") {
+    throw new Error("Only websites on the standard ports (80/443) can be checked.");
+  }
   const blocked =
     host === "localhost" ||
     host.endsWith(".local") ||
@@ -180,11 +262,64 @@ function assertPublicHost(url: URL): void {
     /^192\.168\./.test(host) ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
     /^169\.254\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^192\.0\.0\./.test(host) ||
     /^0\./.test(host) ||
+    host === "metadata.google.internal" ||
     host === "::1" ||
-    host.startsWith("[::1]");
+    host.startsWith("fe80:") ||
+    host.startsWith("fc") && host.includes(":") ||
+    host.startsWith("fd") && host.includes(":");
   if (blocked) {
     throw new Error("That address is not a public website, so it cannot be checked.");
+  }
+}
+
+function isPrivateIp(ip: string): boolean {
+  const v4 = ip.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return (
+      a === 0 || a === 10 || a === 127 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224
+    );
+  }
+  const lower = ip.toLowerCase();
+  return (
+    lower === "::1" || lower.startsWith("fe80:") ||
+    lower.startsWith("fc") || lower.startsWith("fd") ||
+    lower.startsWith("::ffff:127.") || lower.startsWith("::ffff:10.") ||
+    lower.startsWith("::ffff:192.168.") || lower.startsWith("::ffff:169.254.")
+  );
+}
+
+/**
+ * SSRF depth: a public-looking hostname can still resolve to a private
+ * address (DNS rebinding / internal names). Resolve before fetching and
+ * refuse if any answer is private. A small TOCTOU window remains between
+ * lookup and connect; combined with the hostname/port rules and redirect
+ * re-validation this blocks the practical attacks for a checker.
+ */
+async function assertResolvesPublic(url: URL): Promise<void> {
+  assertPublicHost(url);
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (/^[\d.]+$/.test(host) || host.includes(":")) {
+    if (isPrivateIp(host)) throw new Error("That address is not a public website, so it cannot be checked.");
+    return;
+  }
+  try {
+    const { lookup } = await import("node:dns/promises");
+    const answers = await lookup(host, { all: true, verbatim: true });
+    if (!answers.length || answers.some((a) => isPrivateIp(a.address))) {
+      throw new Error("That address is not a public website, so it cannot be checked.");
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("not a public website")) throw error;
+    // DNS failure: let the fetch produce the friendly unreachable error.
   }
 }
 
@@ -216,7 +351,7 @@ async function safeFetch(
     if (!/^https?:$/.test(parsed.protocol)) {
       throw new Error("Only public http(s) URLs can be fetched.");
     }
-    assertPublicHost(parsed);
+    await assertResolvesPublic(parsed);
     const fetched = await timedFetch(current, { ...init, redirect: "manual" }, timeoutMs);
     const { res } = fetched;
     if (res.status >= 300 && res.status < 400) {
@@ -247,6 +382,7 @@ async function fetchPage(startUrl: URL, device: Device = "mobile"): Promise<Page
   let redirectCount = 0;
   let ttfbMs = 0;
   for (let hop = 0; hop <= 5; hop++) {
+    await assertResolvesPublic(new URL(current));
     let fetched: { res: Response; headersMs: number };
     try {
       fetched = await timedFetch(
@@ -402,60 +538,46 @@ function collectResources(html: string, base: URL): RawResource[] {
   return [...seen.values()];
 }
 
-async function measureResource(
-  resource: RawResource,
-  pageHost: string,
-  cache: Map<string, { bytes: number | null; durationMs: number }>,
-): Promise<ResourceInfo> {
+interface Probe { bytes: number | null; durationMs: number; cacheControl: string | null; contentEncoding: string | null; contentType: string | null; probes: number }
+type ProbeCache = Map<string, Probe>;
+
+async function measureResource(resource: RawResource, pageHost: string, cache: ProbeCache): Promise<ResourceInfo> {
   const cached = cache.get(resource.url);
-  let bytes: number | null = cached ? cached.bytes : null;
-  const measureStart = performance.now();
+  if (cached) return { url: resource.url, type: resource.type, bytes: cached.bytes, thirdParty: safeHost(resource.url) !== pageHost, renderBlocking: resource.renderBlocking, durationMs: cached.durationMs, order: resource.order, cacheControl: cached.cacheControl, contentEncoding: cached.contentEncoding, contentType: cached.contentType };
+  const start = performance.now();
+  let bytes: number | null = null, cacheControl: string | null = null, contentEncoding: string | null = null, contentType: string | null = null, probes = 0;
+  const capture = (res: Response) => { cacheControl = res.headers.get("cache-control"); contentEncoding = res.headers.get("content-encoding"); contentType = res.headers.get("content-type"); };
   try {
-    if (cached) throw new Error("cached");
-    const { res } = await safeFetch(resource.url, { method: "HEAD" }, 7000);
+    probes++;
+    const { res } = await safeFetch(resource.url, { method: "HEAD", headers: { "accept-encoding": "br, gzip" } }, 5000);
+    capture(res);
     const length = res.headers.get("content-length");
     if (res.ok && length) bytes = Number(length);
     await res.body?.cancel().catch(() => undefined);
-  } catch {
-    /* fall through to range request */
-  }
-  if (!cached && (bytes === null || Number.isNaN(bytes))) {
+  } catch { /* range fallback */ }
+  if (bytes === null || Number.isNaN(bytes)) {
     try {
-      const { res } = await safeFetch(
-        resource.url,
-        { method: "GET", headers: { range: "bytes=0-0" } },
-        7000,
-      );
-      const range = res.headers.get("content-range");
-      const total = range?.match(/\/(\d+)$/)?.[1];
+      probes++;
+      const { res } = await safeFetch(resource.url, { method: "GET", headers: { range: "bytes=0-0", "accept-encoding": "br, gzip" } }, 5000);
+      capture(res);
+      const total = res.headers.get("content-range")?.match(/\/(\d+)$/)?.[1];
       if (total) bytes = Number(total);
-      else if (res.ok && res.status === 200) {
-        const length = res.headers.get("content-length");
-        if (length) bytes = Number(length);
-      }
+      else if (res.ok && res.status === 200) { const l = res.headers.get("content-length"); if (l) bytes = Number(l); }
       await res.body?.cancel().catch(() => undefined);
-    } catch {
-      bytes = null;
-    }
+    } catch { bytes = null; }
   }
-  let thirdParty = false;
-  try {
-    thirdParty = new URL(resource.url).hostname !== pageHost;
-  } catch {
-    thirdParty = false;
-  }
-  const finalBytes = bytes !== null && Number.isFinite(bytes) ? bytes : null;
-  const durationMs = cached ? cached.durationMs : Math.round(performance.now() - measureStart);
-  if (!cached) cache.set(resource.url, { bytes: finalBytes, durationMs });
-  return {
-    url: resource.url,
-    type: resource.type,
-    bytes: finalBytes,
-    thirdParty,
-    renderBlocking: resource.renderBlocking,
-    durationMs,
-    order: resource.order,
-  };
+  const probe: Probe = { bytes: bytes !== null && Number.isFinite(bytes) ? bytes : null, durationMs: Math.round(performance.now() - start), cacheControl, contentEncoding, contentType, probes };
+  cache.set(resource.url, probe);
+  return { url: resource.url, type: resource.type, bytes: probe.bytes, thirdParty: safeHost(resource.url) !== pageHost, renderBlocking: resource.renderBlocking, durationMs: probe.durationMs, order: resource.order, cacheControl, contentEncoding, contentType };
+}
+function safeHost(url: string): string { try { return new URL(url).hostname; } catch { return ""; } }
+/** Bounded concurrency: fast without hammering the checked site. */
+async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length); let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i] as T); }
+  }));
+  return out;
 }
 
 // ---------- robots / sitemap ----------
@@ -484,13 +606,208 @@ function clampScore(score: number): number {
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 
+// ---------- advanced SEO (own engine) ----------
+
+const STOPWORDS = new Set(
+  "the a an and or of to in for on with is are was were be been being at by from as it its this that these those you your yours we our ours they their theirs he she his her not no yes if then than too very can will just should now i me my do does did have has had but so up out about into over after before between through during each other more most such only own same s t don ll re ve d m what when where which who whom whose how why all any both few some none one two get got make made like also use used using way ways well much many per via within without upon among along across behind beyond plus except".split(" "),
+);
+
+function seoWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w));
+}
+
+function syllableEstimate(word: string): number {
+  const cleaned = word.toLowerCase().replace(/[^a-z]/g, "");
+  if (cleaned.length <= 3) return 1;
+  const groups = cleaned.replace(/e$/, "").match(/[aeiouy]+/g);
+  return Math.max(1, groups?.length ?? 1);
+}
+
+interface AdvancedSeoInput {
+  visibleText: string;
+  htmlBytes: number;
+  pageTitle: string | null;
+  metaDescription: string | null;
+  h1s: string[];
+  headingTexts: string[];
+  headingLevels: number[];
+  finalUrl: URL;
+  canonical: string | null;
+  html: string;
+  imgAlts: string[];
+  internalLinks: number;
+  externalLinks: number;
+  ogTagCount: number;
+}
+
+function buildAdvancedSeo(input: AdvancedSeoInput): AdvancedSeo {
+  const text = input.visibleText.replace(/\s+/g, " ").trim();
+  const allWords = text.split(/\s+/).filter(Boolean);
+  const contentWords = seoWords(text).filter((w) => !STOPWORDS.has(w));
+
+  // Keyword phrases: unigrams + adjacent bigrams from visible text.
+  const counts = new Map<string, number>();
+  for (let i = 0; i < contentWords.length; i++) {
+    const word = contentWords[i]!;
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+    const next = contentWords[i + 1];
+    if (next) {
+      const bigram = `${word} ${next}`;
+      counts.set(bigram, (counts.get(bigram) ?? 0) + 1);
+    }
+  }
+  const titleLower = (input.pageTitle ?? "").toLowerCase();
+  const metaLower = (input.metaDescription ?? "").toLowerCase();
+  const h1Lower = input.h1s.join(" ").toLowerCase();
+  const headingsLower = input.headingTexts.join(" ").toLowerCase();
+  const altLower = input.imgAlts.join(" ").toLowerCase();
+  const urlSlug = decodeURIComponent(input.finalUrl.pathname).toLowerCase().replace(/[-_/]+/g, " ");
+
+  const keywords: KeywordStrength[] = [...counts.entries()]
+    .filter(([, count]) => count >= 2 || contentWords.length < 80)
+    .map(([phrase, count]) => {
+      const densityPercent = allWords.length
+        ? Math.round((count / allWords.length) * 1000) / 10
+        : 0;
+      const inTitle = titleLower.includes(phrase);
+      const inH1 = h1Lower.includes(phrase);
+      const inMetaDescription = metaLower.includes(phrase);
+      const inHeadings = headingsLower.includes(phrase);
+      const inUrl = urlSlug.includes(phrase);
+      const inImageAlt = altLower.includes(phrase);
+      // Transparent placement-weighted strength. Frequency is capped so
+      // keyword stuffing cannot max the score; density above ~3% is
+      // penalised as stuffing risk.
+      let strength =
+        Math.min(35, count * 7) +
+        (inTitle ? 22 : 0) +
+        (inH1 ? 16 : 0) +
+        (inMetaDescription ? 10 : 0) +
+        (inHeadings ? 8 : 0) +
+        (inUrl ? 5 : 0) +
+        (inImageAlt ? 4 : 0);
+      if (densityPercent > 3) strength -= Math.min(20, (densityPercent - 3) * 5);
+      return {
+        phrase,
+        count,
+        densityPercent,
+        strength: clampScore(strength),
+        inTitle,
+        inH1,
+        inMetaDescription,
+        inHeadings,
+        inUrl,
+        inImageAlt,
+      };
+    })
+    .sort((a, b) => b.strength - a.strength || b.count - a.count)
+    .slice(0, 10);
+
+  const sentences = text.split(/[.!?]+/).map((s) => s.trim()).filter((s) => s.split(/\s+/).length >= 3);
+  const avgSentenceWords = sentences.length
+    ? Math.round((allWords.length / sentences.length) * 10) / 10
+    : 0;
+  const syllables = allWords.reduce((sum, w) => sum + syllableEstimate(w), 0);
+  const readingEase =
+    sentences.length >= 3 && allWords.length >= 50
+      ? clampScore(206.835 - 1.015 * (allWords.length / sentences.length) - 84.6 * (syllables / allWords.length))
+      : null;
+
+  // Link profile from anchor tags.
+  const generic = new Set(["click here", "read more", "learn more", "here", "more", "link", "this", "go", "see more", "view"]);
+  let nofollow = 0;
+  let genericAnchors = 0;
+  const internalTargets = new Map<string, number>();
+  for (const match of input.html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const tagAttrs = match[1] ?? "";
+    const href = attr(`<a${tagAttrs}>`, "href");
+    if (!href || href.startsWith("#") || /^(mailto|tel|javascript):/i.test(href)) continue;
+    if (/rel\s*=\s*["'][^"']*nofollow/i.test(tagAttrs)) nofollow++;
+    const anchorText = decodeEntities((match[2] ?? "").replace(/<[^>]+>/g, " ")).trim().toLowerCase();
+    if (generic.has(anchorText)) genericAnchors++;
+    try {
+      const target = new URL(href, input.finalUrl);
+      if (target.hostname === input.finalUrl.hostname) {
+        const key = target.pathname;
+        internalTargets.set(key, (internalTargets.get(key) ?? 0) + 1);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const schemaTypes = [
+    ...new Set(
+      [...input.html.matchAll(/"@type"\s*:\s*"([A-Za-z]+)"/g)].map((m) => m[1]!),
+    ),
+  ].slice(0, 12);
+  const hreflangCount = tags(input.html, "link").filter((t) => attr(t, "hreflang")).length;
+  let canonicalSelfReferencing: boolean | null = null;
+  if (input.canonical) {
+    try {
+      const canonicalUrl = new URL(input.canonical, input.finalUrl);
+      canonicalSelfReferencing =
+        canonicalUrl.hostname === input.finalUrl.hostname &&
+        canonicalUrl.pathname.replace(/\/$/, "") === input.finalUrl.pathname.replace(/\/$/, "");
+    } catch {
+      canonicalSelfReferencing = false;
+    }
+  }
+
+  return {
+    keywords,
+    content: {
+      wordCount: allWords.length,
+      paragraphCount: (input.html.match(/<p\b/gi) ?? []).length,
+      sentenceCount: sentences.length,
+      avgSentenceWords,
+      readingEase,
+      textToHtmlPercent: input.htmlBytes
+        ? Math.round((new TextEncoder().encode(text).length / input.htmlBytes) * 1000) / 10
+        : 0,
+      headingCount: input.headingLevels.length,
+      h2Count: input.headingLevels.filter((level) => level === 2).length,
+    },
+    links: {
+      internal: input.internalLinks,
+      external: input.externalLinks,
+      uniqueInternalTargets: internalTargets.size,
+      nofollow,
+      genericAnchors,
+      topInternalTargets: [...internalTargets.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([url, count]) => ({ url, count })),
+    },
+    structure: {
+      urlLength: input.finalUrl.toString().length,
+      urlHasParameters: input.finalUrl.search.length > 0,
+      canonicalSelfReferencing,
+      schemaTypes,
+      hreflangCount,
+      openGraphComplete: input.ogTagCount >= 5,
+    },
+    ranking: {
+      status: "unavailable",
+      reason:
+        "Actual Google ranking needs a dated ranking source for a query, location and device — for example the site owner's Google Search Console data. Keyword strength above is on-page analysis only and is not a ranking position.",
+    },
+  };
+}
+
 // ---------- main check ----------
 
 async function measureOnce(
   rawUrl: string,
   device: Device,
-  cache: Map<string, { bytes: number | null; durationMs: number }>,
+  cache: ProbeCache,
 ): Promise<Omit<CheckResult, "profiles">> {
+  const measureStart = performance.now();
   const input = normalizeUrl(rawUrl);
   const page = await fetchPage(input, device);
   const finalUrl = new URL(page.finalUrl);
@@ -500,7 +817,7 @@ async function measureOnce(
 
   const rawResources = collectResources(html, finalUrl);
   const toMeasure = rawResources.slice(0, 40);
-  const measured = await Promise.all(toMeasure.map((r) => measureResource(r, finalUrl.hostname, cache)));
+  const measured = await mapPool(toMeasure, 12, (r) => measureResource(r, finalUrl.hostname, cache));
   const measuredBytes = measured.reduce((sum, r) => sum + (r.bytes ?? 0), 0);
   const unmeasured = measured.filter((r) => r.bytes === null).length + Math.max(0, rawResources.length - toMeasure.length);
   const totalWeight = page.htmlBytes + measuredBytes;
@@ -572,9 +889,15 @@ async function measureOnce(
   }
 
   const origin = finalUrl.origin;
-  const robots = await fetchText(`${origin}/robots.txt`);
+  // robots + default sitemap in parallel; only refetch if robots names another.
+  const [robots, defaultSitemap] = await Promise.all([fetchText(`${origin}/robots.txt`), fetchText(`${origin}/sitemap.xml`)]);
   const sitemapFromRobots = robots.text.match(/sitemap:\s*(\S+)/i)?.[1];
-  const sitemap = await fetchText(sitemapFromRobots ?? `${origin}/sitemap.xml`);
+  const sitemap = sitemapFromRobots && sitemapFromRobots !== `${origin}/sitemap.xml` ? await fetchText(sitemapFromRobots) : defaultSitemap;
+  const domNodes = (html.match(/<[a-z][^>]*>/gi) ?? []).length;
+  const inlineBytes = [...html.matchAll(/<(?:script|style)\b[^>]*>([\s\S]*?)<\/(?:script|style)>/gi)].reduce((s, m) => s + (m[1]?.length ?? 0), 0);
+  const weakCache = measured.filter((r) => { const cc = (r.cacheControl ?? "").toLowerCase(); const maxAge = Number(cc.match(/max-age=(\d+)/)?.[1] ?? 0); return !cc || /no-store|no-cache/.test(cc) || maxAge < 86400; });
+  const uncompressedText = measured.filter((r) => (r.type === "script" || r.type === "style") && (r.bytes ?? 0) > 20000 && !r.contentEncoding);
+  const linkTags = tags(html, "link");
   const robotsBlocksAll = /user-agent:\s*\*[\s\S]*?disallow:\s*\/\s*($|\n)/i.test(robots.text);
 
   const metrics: Metrics = {
@@ -607,6 +930,16 @@ async function measureOnce(
     sitemapFound: sitemap.ok,
     estLoadMs: 0,
     estLcpMs: null,
+    estFcpMs: 0,
+    domNodes,
+    inlineScriptStyleBytes: inlineBytes,
+    thirdPartyBytes: measured.filter((r) => r.thirdParty).reduce((s, r) => s + (r.bytes ?? 0), 0),
+    weakCacheResources: weakCache.length,
+    uncompressedTextResources: uncompressedText.length,
+    preconnectCount: linkTags.filter((t) => (attr(t, "rel") ?? "").toLowerCase().includes("preconnect")).length,
+    preloadCount: linkTags.filter((t) => (attr(t, "rel") ?? "").toLowerCase().includes("preload")).length,
+    measureMs: 0,
+    probeCount: 1 + page.redirectCount + measured.reduce((s, r) => s + (cache.get(r.url)?.probes ?? 1), 0) + 2,
   };
 
   const issues: Issue[] = [];
@@ -902,6 +1235,43 @@ async function measureOnce(
         "Minify and compress JS, and serve it with long cache lifetimes + hashed filenames.",
       ],
     });
+  }
+
+  // Own-engine advanced audits: cache, text compression, DOM, inline code.
+  if (measured.length >= 8 && weakCache.length > measured.length * 0.6) {
+    const points = scalePoints(3); deduct(points);
+    addIssue({ id: "weak-cache", category: "speed", title: "Static resources have weak cache headers", impactPoints: points,
+      evidence: [`${weakCache.length} of ${measured.length} measured resources have no Cache-Control, no-cache/no-store, or max-age under 1 day.`, ...weakCache.slice(0, 5).map((r) => `${r.cacheControl ?? "no Cache-Control"} — ${shortUrl(r.url)}`)],
+      why: "Repeat visitors re-download CSS/JS/images/fonts instead of reusing the browser cache.",
+      fix: ["Serve hashed static assets with Cache-Control: public, max-age=31536000, immutable.", "Use shorter cache (1 day–1 week) only for files whose URL does not change when content changes."] });
+  }
+  if (uncompressedText.length > 0) {
+    const points = scalePoints(Math.min(4, uncompressedText.length)); deduct(points);
+    addIssue({ id: "uncompressed-text", category: "speed", title: "Large CSS/JS served without compression", impactPoints: points,
+      evidence: uncompressedText.slice(0, 6).map((r) => `${formatBytes(r.bytes ?? 0)} ${r.type}, no Content-Encoding — ${shortUrl(r.url)}`),
+      why: "Brotli/gzip typically cuts text resources 70–90%; uncompressed JS/CSS wastes mobile bandwidth and delays rendering.",
+      fix: ["Enable Brotli (preferred) or gzip for CSS/JS/JSON/SVG at server/CDN.", "Verify Content-Encoding: br or gzip on the files above."] });
+  }
+  if (domNodes > 1500) {
+    const points = scalePoints(domNodes > 3000 ? 5 : 3); deduct(points);
+    addIssue({ id: "dom-size", category: "speed", title: "Very large DOM", impactPoints: points,
+      evidence: [`~${domNodes} HTML elements. Lean pages stay under ~1,500.`],
+      why: "Large DOMs slow style calculation, layout, and interaction on phones.",
+      fix: ["Remove hidden/duplicate sections and page-builder wrappers.", "Paginate/virtualise long lists; lazy-render below-fold blocks."] });
+  }
+  if (inlineBytes > 150_000) {
+    const points = scalePoints(inlineBytes > 400_000 ? 4 : 2); deduct(points);
+    addIssue({ id: "inline-code", category: "speed", title: "Heavy inline script/style in HTML", impactPoints: points,
+      evidence: [`${formatBytes(inlineBytes)} of inline <script>/<style> cannot be cached separately from HTML.`],
+      why: "Inline code inflates every HTML download and blocks parsing; external hashed files cache across pages.",
+      fix: ["Move large inline JS/CSS to external hashed, compressed, long-cached files.", "Keep only small critical CSS inline."] });
+  }
+  if (metrics.thirdPartyBytes > 500_000) {
+    const points = scalePoints(metrics.thirdPartyBytes > 1_500_000 ? 5 : 3); deduct(points);
+    addIssue({ id: "third-party-weight", category: "speed", title: "Heavy third-party weight", impactPoints: points,
+      evidence: [`${formatBytes(metrics.thirdPartyBytes)} measured from third-party domains (${thirdPartyDomains.slice(0, 6).join(", ")}).`],
+      why: "Third-party bytes are outside your cache/compression control and often block the main thread.",
+      fix: ["Remove unused widgets/trackers; load chat/reviews on interaction.", "Self-host critical fonts/scripts where licence allows."] });
   }
 
   // ----- SEO checks + scoring -----
@@ -1248,6 +1618,15 @@ async function measureOnce(
     },
   );
 
+  seoCheck("charset", "Character encoding", 2, /<meta[^>]+charset/i.test(html) ? "pass" : "warn",
+    /<meta[^>]+charset/i.test(html) ? "Charset declared" : "No charset meta tag",
+    { title: "Missing charset declaration", why: "Without charset, browsers may mis-render text and delay parsing.", fix: ['Add <meta charset="utf-8"> as the first element in <head>.'] });
+  const srcsetCount = imgTags.filter((t) => attr(t, "srcset")).length;
+  seoCheck("responsive-images", "Responsive images (srcset)", 3,
+    imgTags.length === 0 || srcsetCount >= imgTags.length / 2 ? "pass" : srcsetCount > 0 ? "warn" : "warn",
+    imgTags.length === 0 ? "No images" : `${srcsetCount} of ${imgTags.length} images use srcset`,
+    { title: "Images lack responsive srcset", why: "Phones may download desktop-size images, hurting speed and mobile rankings.", fix: ["Serve srcset/sizes variants so each device downloads an appropriately sized image."] });
+
   const seoScore = seoPossible ? clampScore((seoEarned / seoPossible) * 100) : 0;
   const speedScore = clampScore(speed);
 
@@ -1306,6 +1685,8 @@ async function measureOnce(
   metrics.estLoadMs = Math.round(
     page.ttfbMs + transferMs + (metrics.requestCount * network.rttMs) / 6,
   );
+  metrics.estFcpMs = Math.round(page.ttfbMs + page.htmlBytes / network.bytesPerMs + renderBlocking.reduce((s, r) => s + (r.bytes ?? 0), 0) / network.bytesPerMs);
+  metrics.measureMs = Math.round(performance.now() - measureStart);
   metrics.estLcpMs = lcpImage
     ? Math.round(
         page.ttfbMs +
@@ -1346,6 +1727,22 @@ async function measureOnce(
     images,
     lcpImage,
     seoDetail: { headings: headingOutline, ogImage },
+    advancedSeo: buildAdvancedSeo({
+      visibleText: decodeEntities(bodyText),
+      htmlBytes: page.htmlBytes,
+      pageTitle,
+      metaDescription,
+      h1s,
+      headingTexts: headingOutline.map((h) => h.text),
+      headingLevels: headings,
+      finalUrl,
+      canonical,
+      html,
+      imgAlts: imgTags.map((t) => attr(t, "alt") ?? "").filter(Boolean),
+      internalLinks,
+      externalLinks,
+      ogTagCount: ogTags.length,
+    }),
   };
 }
 
@@ -1355,7 +1752,7 @@ async function measureOnce(
  * between profiles. Headline scores are the mobile profile, like Google.
  */
 export async function runCheck(rawUrl: string): Promise<CheckResult> {
-  const cache = new Map<string, { bytes: number | null; durationMs: number }>();
+  const cache: ProbeCache = new Map();
   const mobile = await measureOnce(rawUrl, "mobile", cache);
   const desktop = await measureOnce(rawUrl, "desktop", cache);
   const profileOf = (

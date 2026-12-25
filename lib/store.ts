@@ -1,0 +1,502 @@
+// Account + saved-report storage.
+//
+// Production: set DATABASE_URL to any Postgres (Neon, Supabase, Vercel
+// Postgres). Tables are created automatically on first use — no manual SQL.
+// Local development / tests: without DATABASE_URL a JSON file store is used
+// (CHECKER_DATA_FILE, default .data/checker.json). The file store is refused
+// in production because serverless filesystems are ephemeral: accounts would
+// silently vanish. Set DATABASE_URL before deploying accounts.
+
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { CheckResult } from "@/lib/engine";
+
+export interface User {
+  id: string;
+  email: string;
+  name: string | null;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface Session {
+  tokenHash: string;
+  userId: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface SavedReport {
+  id: string;
+  userId: string;
+  url: string;
+  finalUrl: string;
+  speedScore: number;
+  seoScore: number;
+  createdAt: string;
+  result: CheckResult;
+}
+
+export type ReportSummary = Omit<SavedReport, "result" | "userId">;
+
+export interface Store {
+  createUser(user: Omit<User, "id" | "createdAt">): Promise<User>;
+  findUserByEmail(email: string): Promise<User | null>;
+  findUserById(id: string): Promise<User | null>;
+  createSession(session: Session): Promise<void>;
+  findSession(tokenHash: string): Promise<Session | null>;
+  deleteSession(tokenHash: string): Promise<void>;
+  saveReport(report: Omit<SavedReport, "id" | "createdAt">): Promise<SavedReport>;
+  listReports(userId: string, limit?: number): Promise<ReportSummary[]>;
+  getReport(userId: string, id: string): Promise<SavedReport | null>;
+  deleteReport(userId: string, id: string): Promise<boolean>;
+  /** Atomically claim one anonymous free check. Returns the new used
+   *  count, or null when the limit is already reached. */
+  claimAnonymousCheck(keyHash: string, limit: number): Promise<number | null>;
+  /** Give a claimed slot back (the check itself failed). */
+  releaseAnonymousCheck(keyHash: string): Promise<void>;
+  anonymousCheckCount(keyHash: string): Promise<number>;
+}
+
+export class StoreNotConfiguredError extends Error {
+  constructor() {
+    super(
+      "Accounts are not configured on this deployment yet. Set DATABASE_URL (any Postgres, e.g. a free Neon or Supabase database) in the server environment, then redeploy.",
+    );
+    this.name = "StoreNotConfiguredError";
+  }
+}
+
+export class EmailTakenError extends Error {
+  constructor() {
+    super("An account with this email already exists. Try logging in instead.");
+    this.name = "EmailTakenError";
+  }
+}
+
+// ---------- JSON file store (local dev / tests only) ----------
+
+interface FileData {
+  users: User[];
+  sessions: Session[];
+  reports: SavedReport[];
+  anonChecks: Record<string, { count: number; updatedAt: string }>;
+}
+
+class FileStore implements Store {
+  private file: string;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(file: string) {
+    this.file = file;
+  }
+
+  private async read(): Promise<FileData> {
+    try {
+      const raw = await readFile(this.file, "utf8");
+      const parsed = JSON.parse(raw) as Partial<FileData>;
+      return {
+        users: parsed.users ?? [],
+        sessions: parsed.sessions ?? [],
+        reports: parsed.reports ?? [],
+        anonChecks: parsed.anonChecks ?? {},
+      };
+    } catch {
+      return { users: [], sessions: [], reports: [], anonChecks: {} };
+    }
+  }
+
+  private async write(data: FileData): Promise<void> {
+    await mkdir(path.dirname(this.file), { recursive: true });
+    await writeFile(this.file, JSON.stringify(data, null, 2), "utf8");
+  }
+
+  /** Serialise read-modify-write so concurrent requests cannot clobber. */
+  private mutate<T>(fn: (data: FileData) => T): Promise<T> {
+    const run = this.queue.then(async () => {
+      const data = await this.read();
+      const result = fn(data);
+      await this.write(data);
+      return result;
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  async createUser(input: Omit<User, "id" | "createdAt">): Promise<User> {
+    return this.mutate((data) => {
+      if (data.users.some((u) => u.email === input.email)) throw new EmailTakenError();
+      const user: User = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
+      data.users.push(user);
+      return user;
+    });
+  }
+
+  async findUserByEmail(email: string): Promise<User | null> {
+    const data = await this.read();
+    return data.users.find((u) => u.email === email) ?? null;
+  }
+
+  async findUserById(id: string): Promise<User | null> {
+    const data = await this.read();
+    return data.users.find((u) => u.id === id) ?? null;
+  }
+
+  async createSession(session: Session): Promise<void> {
+    await this.mutate((data) => {
+      data.sessions = data.sessions.filter(
+        (s) => new Date(s.expiresAt).getTime() > Date.now(),
+      );
+      data.sessions.push(session);
+    });
+  }
+
+  async findSession(tokenHash: string): Promise<Session | null> {
+    const data = await this.read();
+    return data.sessions.find((s) => s.tokenHash === tokenHash) ?? null;
+  }
+
+  async deleteSession(tokenHash: string): Promise<void> {
+    await this.mutate((data) => {
+      data.sessions = data.sessions.filter((s) => s.tokenHash !== tokenHash);
+    });
+  }
+
+  async saveReport(input: Omit<SavedReport, "id" | "createdAt">): Promise<SavedReport> {
+    return this.mutate((data) => {
+      const report: SavedReport = {
+        ...input,
+        id: randomUUID(),
+        createdAt: new Date().toISOString(),
+      };
+      data.reports.unshift(report);
+      // Keep the newest 50 reports per user.
+      const mine = data.reports.filter((r) => r.userId === input.userId);
+      if (mine.length > 50) {
+        const drop = new Set(mine.slice(50).map((r) => r.id));
+        data.reports = data.reports.filter((r) => !drop.has(r.id));
+      }
+      return report;
+    });
+  }
+
+  async listReports(userId: string, limit = 50): Promise<ReportSummary[]> {
+    const data = await this.read();
+    return data.reports
+      .filter((r) => r.userId === userId)
+      .slice(0, limit)
+      .map(({ result: _result, userId: _userId, ...summary }) => summary);
+  }
+
+  async getReport(userId: string, id: string): Promise<SavedReport | null> {
+    const data = await this.read();
+    // Owner check is part of the lookup: another user's id returns null.
+    return data.reports.find((r) => r.id === id && r.userId === userId) ?? null;
+  }
+
+  async deleteReport(userId: string, id: string): Promise<boolean> {
+    return this.mutate((data) => {
+      const before = data.reports.length;
+      data.reports = data.reports.filter((r) => !(r.id === id && r.userId === userId));
+      return data.reports.length < before;
+    });
+  }
+
+  async claimAnonymousCheck(keyHash: string, limit: number): Promise<number | null> {
+    return this.mutate((data) => {
+      const entry = data.anonChecks[keyHash] ?? { count: 0, updatedAt: "" };
+      if (entry.count >= limit) return null;
+      entry.count++;
+      entry.updatedAt = new Date().toISOString();
+      data.anonChecks[keyHash] = entry;
+      return entry.count;
+    });
+  }
+
+  async releaseAnonymousCheck(keyHash: string): Promise<void> {
+    await this.mutate((data) => {
+      const entry = data.anonChecks[keyHash];
+      if (entry) {
+        entry.count = Math.max(0, entry.count - 1);
+        entry.updatedAt = new Date().toISOString();
+      }
+    });
+  }
+
+  async anonymousCheckCount(keyHash: string): Promise<number> {
+    const data = await this.read();
+    return data.anonChecks[keyHash]?.count ?? 0;
+  }
+}
+
+// ---------- Postgres store (production) ----------
+
+class PostgresStore implements Store {
+  private poolPromise: Promise<import("pg").Pool> | null = null;
+  private ready: Promise<void> | null = null;
+
+  constructor(private connectionString: string) {}
+
+  private async pool(): Promise<import("pg").Pool> {
+    if (!this.poolPromise) {
+      this.poolPromise = (async () => {
+        const { Pool } = await import("pg");
+        const needsSsl =
+          /sslmode=require/.test(this.connectionString) ||
+          /neon\.tech|supabase\.co|pooler/.test(this.connectionString);
+        return new Pool({
+          connectionString: this.connectionString,
+          ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
+          max: 3,
+        });
+      })();
+    }
+    const pool = await this.poolPromise;
+    if (!this.ready) {
+      this.ready = (async () => {
+        await pool.query(`
+          CREATE TABLE IF NOT EXISTS checker_users (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL UNIQUE,
+            name TEXT,
+            password_hash TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS checker_sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES checker_users(id) ON DELETE CASCADE,
+            expires_at TIMESTAMPTZ NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE TABLE IF NOT EXISTS checker_reports (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES checker_users(id) ON DELETE CASCADE,
+            url TEXT NOT NULL,
+            final_url TEXT NOT NULL,
+            speed_score INT NOT NULL,
+            seo_score INT NOT NULL,
+            result JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+          CREATE INDEX IF NOT EXISTS checker_reports_user_idx
+            ON checker_reports (user_id, created_at DESC);
+          CREATE TABLE IF NOT EXISTS checker_anon_checks (
+            key_hash TEXT PRIMARY KEY,
+            check_count INT NOT NULL DEFAULT 0,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+          );
+        `);
+      })();
+    }
+    await this.ready;
+    return pool;
+  }
+
+  async createUser(input: Omit<User, "id" | "createdAt">): Promise<User> {
+    const pool = await this.pool();
+    const user: User = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
+    try {
+      await pool.query(
+        "INSERT INTO checker_users (id, email, name, password_hash) VALUES ($1,$2,$3,$4)",
+        [user.id, user.email, user.name, user.passwordHash],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") throw new EmailTakenError();
+      throw error;
+    }
+    return user;
+  }
+
+  async findUserByEmail(email: string): Promise<User | null> {
+    const pool = await this.pool();
+    const { rows } = await pool.query(
+      "SELECT id, email, name, password_hash, created_at FROM checker_users WHERE email = $1",
+      [email],
+    );
+    return rows[0] ? rowToUser(rows[0]) : null;
+  }
+
+  async findUserById(id: string): Promise<User | null> {
+    const pool = await this.pool();
+    const { rows } = await pool.query(
+      "SELECT id, email, name, password_hash, created_at FROM checker_users WHERE id = $1",
+      [id],
+    );
+    return rows[0] ? rowToUser(rows[0]) : null;
+  }
+
+  async createSession(session: Session): Promise<void> {
+    const pool = await this.pool();
+    await pool.query("DELETE FROM checker_sessions WHERE expires_at < now()");
+    await pool.query(
+      "INSERT INTO checker_sessions (token_hash, user_id, expires_at) VALUES ($1,$2,$3)",
+      [session.tokenHash, session.userId, session.expiresAt],
+    );
+  }
+
+  async findSession(tokenHash: string): Promise<Session | null> {
+    const pool = await this.pool();
+    const { rows } = await pool.query(
+      "SELECT token_hash, user_id, expires_at, created_at FROM checker_sessions WHERE token_hash = $1",
+      [tokenHash],
+    );
+    if (!rows[0]) return null;
+    return {
+      tokenHash: rows[0].token_hash,
+      userId: rows[0].user_id,
+      expiresAt: new Date(rows[0].expires_at).toISOString(),
+      createdAt: new Date(rows[0].created_at).toISOString(),
+    };
+  }
+
+  async deleteSession(tokenHash: string): Promise<void> {
+    const pool = await this.pool();
+    await pool.query("DELETE FROM checker_sessions WHERE token_hash = $1", [tokenHash]);
+  }
+
+  async saveReport(input: Omit<SavedReport, "id" | "createdAt">): Promise<SavedReport> {
+    const pool = await this.pool();
+    const report: SavedReport = {
+      ...input,
+      id: randomUUID(),
+      createdAt: new Date().toISOString(),
+    };
+    await pool.query(
+      `INSERT INTO checker_reports (id, user_id, url, final_url, speed_score, seo_score, result)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [
+        report.id,
+        report.userId,
+        report.url,
+        report.finalUrl,
+        report.speedScore,
+        report.seoScore,
+        JSON.stringify(report.result),
+      ],
+    );
+    await pool.query(
+      `DELETE FROM checker_reports WHERE user_id = $1 AND id NOT IN (
+         SELECT id FROM checker_reports WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50
+       )`,
+      [input.userId],
+    );
+    return report;
+  }
+
+  async listReports(userId: string, limit = 50): Promise<ReportSummary[]> {
+    const pool = await this.pool();
+    const { rows } = await pool.query(
+      `SELECT id, url, final_url, speed_score, seo_score, created_at
+       FROM checker_reports WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [userId, limit],
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      url: row.url,
+      finalUrl: row.final_url,
+      speedScore: row.speed_score,
+      seoScore: row.seo_score,
+      createdAt: new Date(row.created_at).toISOString(),
+    }));
+  }
+
+  async getReport(userId: string, id: string): Promise<SavedReport | null> {
+    const pool = await this.pool();
+    const { rows } = await pool.query(
+      "SELECT * FROM checker_reports WHERE id = $1 AND user_id = $2",
+      [id, userId],
+    );
+    if (!rows[0]) return null;
+    const row = rows[0];
+    return {
+      id: row.id,
+      userId: row.user_id,
+      url: row.url,
+      finalUrl: row.final_url,
+      speedScore: row.speed_score,
+      seoScore: row.seo_score,
+      createdAt: new Date(row.created_at).toISOString(),
+      result: row.result as CheckResult,
+    };
+  }
+
+  async deleteReport(userId: string, id: string): Promise<boolean> {
+    const pool = await this.pool();
+    const { rowCount } = await pool.query(
+      "DELETE FROM checker_reports WHERE id = $1 AND user_id = $2",
+      [id, userId],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  async claimAnonymousCheck(keyHash: string, limit: number): Promise<number | null> {
+    const pool = await this.pool();
+    // Single atomic statement: parallel requests cannot both take the
+    // last free slot.
+    const { rows } = await pool.query(
+      `INSERT INTO checker_anon_checks (key_hash, check_count) VALUES ($1, 1)
+       ON CONFLICT (key_hash) DO UPDATE
+         SET check_count = checker_anon_checks.check_count + 1, updated_at = now()
+         WHERE checker_anon_checks.check_count < $2
+       RETURNING check_count`,
+      [keyHash, limit],
+    );
+    return rows[0] ? Number(rows[0].check_count) : null;
+  }
+
+  async releaseAnonymousCheck(keyHash: string): Promise<void> {
+    const pool = await this.pool();
+    await pool.query(
+      "UPDATE checker_anon_checks SET check_count = GREATEST(check_count - 1, 0), updated_at = now() WHERE key_hash = $1",
+      [keyHash],
+    );
+  }
+
+  async anonymousCheckCount(keyHash: string): Promise<number> {
+    const pool = await this.pool();
+    const { rows } = await pool.query(
+      "SELECT check_count FROM checker_anon_checks WHERE key_hash = $1",
+      [keyHash],
+    );
+    return rows[0] ? Number(rows[0].check_count) : 0;
+  }
+}
+
+function rowToUser(row: Record<string, unknown>): User {
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    name: row.name ? String(row.name) : null,
+    passwordHash: String(row.password_hash),
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+let cached: Store | null = null;
+
+export function getStore(): Store {
+  if (cached) return cached;
+  const databaseUrl = process.env.DATABASE_URL?.trim();
+  if (databaseUrl) {
+    cached = new PostgresStore(databaseUrl);
+    return cached;
+  }
+  if (process.env.NODE_ENV === "production" && !process.env.CHECKER_DATA_FILE) {
+    throw new StoreNotConfiguredError();
+  }
+  const file =
+    process.env.CHECKER_DATA_FILE ??
+    path.join(process.cwd(), ".data", "checker.json");
+  cached = new FileStore(path.resolve(/*turbopackIgnore: true*/ file));
+  return cached;
+}
+
+/** True when accounts can work in this environment (for UI messaging). */
+export function accountsConfigured(): boolean {
+  return Boolean(
+    process.env.DATABASE_URL?.trim() ||
+      process.env.CHECKER_DATA_FILE ||
+      process.env.NODE_ENV !== "production",
+  );
+}

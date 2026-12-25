@@ -1,0 +1,40 @@
+-- Reference only: the app creates these tables automatically on first use
+-- when DATABASE_URL is set (see lib/store.ts). Run manually only if you
+-- prefer provisioning the schema yourself.
+
+CREATE TABLE IF NOT EXISTS checker_users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT,
+  password_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS checker_sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES checker_users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS checker_reports (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES checker_users(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  final_url TEXT NOT NULL,
+  speed_score INT NOT NULL,
+  seo_score INT NOT NULL,
+  result JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS checker_reports_user_idx
+  ON checker_reports (user_id, created_at DESC);
+
+-- Anonymous free-check quota (2 checks, then free sign-up required).
+-- key_hash is a SHA-256 of IP + user-agent; raw IPs are never stored.
+CREATE TABLE IF NOT EXISTS checker_anon_checks (
+  key_hash TEXT PRIMARY KEY,
+  check_count INT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

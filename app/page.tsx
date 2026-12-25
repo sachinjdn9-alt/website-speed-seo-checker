@@ -9,11 +9,13 @@ import {
   Copy,
   Crown,
   Download,
+  FileDown,
   Gauge,
   Globe,
   History,
   Image as ImageIcon,
   Loader2,
+  LogOut,
   Monitor,
   Smartphone,
   Lock,
@@ -22,18 +24,33 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  User,
   Wrench,
   X,
   Zap,
 } from "lucide-react";
 import { formatBytes, type CheckResult, type Issue } from "@/lib/engine";
-import type { PageSpeedResult } from "@/lib/pagespeed";
 
 interface HistoryEntry {
   url: string;
   speedScore: number;
   seoScore: number;
   at: string;
+}
+
+interface AccountUser {
+  id: string;
+  email: string;
+  name: string | null;
+}
+
+interface SavedReportSummary {
+  id: string;
+  url: string;
+  finalUrl: string;
+  speedScore: number;
+  seoScore: number;
+  createdAt: string;
 }
 
 const STAGES = [
@@ -44,6 +61,76 @@ const STAGES = [
   "Checking robots.txt and sitemap…",
   "Scoring speed and SEO…",
 ];
+
+const RECAPTCHA_SITE_KEY = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY?.trim() || "";
+
+declare global {
+  interface Window {
+    grecaptcha?: {
+      render: (
+        el: HTMLElement,
+        opts: {
+          sitekey: string;
+          theme?: string;
+          callback: (token: string) => void;
+          "expired-callback"?: () => void;
+          "error-callback"?: () => void;
+        },
+      ) => number;
+      ready: (cb: () => void) => void;
+    };
+  }
+}
+
+let recaptchaScriptPromise: Promise<void> | null = null;
+function loadRecaptchaScript(): Promise<void> {
+  if (window.grecaptcha) return Promise.resolve();
+  if (!recaptchaScriptPromise) {
+    recaptchaScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://www.google.com/recaptcha/api.js?render=explicit";
+      script.async = true;
+      script.defer = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error("reCAPTCHA failed to load"));
+      document.head.appendChild(script);
+    });
+  }
+  return recaptchaScriptPromise;
+}
+
+/** reCAPTCHA v2 checkbox. Renders only when a site key is configured.
+ *  Remount (via key) after each submit: tokens are single-use. */
+function RecaptchaWidget({ onToken }: { onToken: (token: string) => void }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const tokenRef = useRef(onToken);
+  tokenRef.current = onToken;
+  useEffect(() => {
+    if (!RECAPTCHA_SITE_KEY || !boxRef.current) return;
+    let cancelled = false;
+    loadRecaptchaScript()
+      .then(() => {
+        if (cancelled || !boxRef.current || !window.grecaptcha) return;
+        window.grecaptcha.ready(() => {
+          if (cancelled || !boxRef.current || !window.grecaptcha) return;
+          if (boxRef.current.childElementCount > 0) return;
+          window.grecaptcha.render(boxRef.current, {
+            sitekey: RECAPTCHA_SITE_KEY,
+            theme: "dark",
+            callback: (token) => tokenRef.current(token),
+            "expired-callback": () => tokenRef.current(""),
+            "error-callback": () => tokenRef.current(""),
+          });
+        });
+      })
+      .catch(() => tokenRef.current(""));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  if (!RECAPTCHA_SITE_KEY) return null;
+  return <div ref={boxRef} className="recaptcha-box" aria-label="reCAPTCHA verification" />;
+}
 
 function scoreColor(score: number): string {
   return score >= 90 ? "var(--good)" : score >= 50 ? "var(--warn)" : "var(--bad)";
@@ -179,6 +266,22 @@ function buildMarkdownReport(result: CheckResult): string {
       ...issue.fix.map((f, i) => `${i + 1}. ${f}`),
     );
   }
+  if (result.advancedSeo) {
+    const seo = result.advancedSeo;
+    lines.push(``, `## Advanced SEO (own-engine analysis)`, ``, `### Keyword strength (on-page)`);
+    for (const keyword of seo.keywords) {
+      lines.push(
+        `- "${keyword.phrase}" — strength ${keyword.strength}/100, ${keyword.count} uses (${keyword.densityPercent}% density)`,
+      );
+    }
+    lines.push(
+      ``,
+      `- Content: ~${seo.content.wordCount} words, ${seo.content.paragraphCount} paragraphs, text/HTML ${seo.content.textToHtmlPercent}%`,
+      `- Links: ${seo.links.internal} internal, ${seo.links.external} external, ${seo.links.genericAnchors} generic anchors`,
+      `- Structured data: ${seo.structure.schemaTypes.join(", ") || "none found"}`,
+      `- Google ranking: unavailable. ${seo.ranking.reason}`,
+    );
+  }
   lines.push(``, `## Heaviest resources`, ``);
   for (const r of result.resources.slice(0, 15)) {
     lines.push(`- ${r.bytes !== null ? formatBytes(r.bytes) : "size unknown"} · ${r.type} · ${r.url}`);
@@ -194,7 +297,6 @@ export default function Home() {
   const [stage, setStage] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [result, setResult] = useState<CheckResult | null>(null);
-  const [psi, setPsi] = useState<PageSpeedResult | null>(null);
   const [strategy, setStrategy] = useState<"mobile" | "desktop">("mobile");
   const [unlocked, setUnlocked] = useState(false);
   const [email, setEmail] = useState("");
@@ -202,6 +304,22 @@ export default function Home() {
   const [leadSaved, setLeadSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [account, setAccount] = useState<AccountUser | null>(null);
+  const [accountsConfigured, setAccountsConfigured] = useState(true);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  const [authName, setAuthName] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [savedReports, setSavedReports] = useState<SavedReportSummary[]>([]);
+  const [currentReportId, setCurrentReportId] = useState<string | null>(null);
+  const [detailLocked, setDetailLocked] = useState(true);
+  const [checkCaptchaToken, setCheckCaptchaToken] = useState("");
+  const [authCaptchaToken, setAuthCaptchaToken] = useState("");
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const [freeRemaining, setFreeRemaining] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
 
@@ -212,6 +330,37 @@ export default function Home() {
     } catch {
       /* ignore */
     }
+  }, []);
+
+  async function loadSavedReports() {
+    try {
+      const res = await fetch("/api/reports");
+      if (!res.ok) return;
+      const data = (await res.json()) as { reports?: SavedReportSummary[] };
+      setSavedReports(data.reports ?? []);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch("/api/auth/me");
+        const data = (await res.json()) as {
+          user?: AccountUser | null;
+          accountsConfigured?: boolean;
+          freeChecksRemaining?: number | null;
+        };
+        setAccount(data.user ?? null);
+        setFreeRemaining(data.freeChecksRemaining ?? null);
+        setAccountsConfigured(data.accountsConfigured !== false);
+        if (data.user) void loadSavedReports();
+      } catch {
+        /* ignore */
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -233,20 +382,38 @@ export default function Home() {
       const res = await fetch("/api/check", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url: value }),
+        body: JSON.stringify({ url: value, recaptchaToken: checkCaptchaToken || undefined }),
       });
       const data = (await res.json()) as {
         result?: CheckResult;
-        psi?: PageSpeedResult | null;
         error?: string;
+        detailLocked?: boolean;
+        reportId?: string | null;
+        signupRequired?: boolean;
+        freeChecksRemaining?: number | null;
       };
+      // reCAPTCHA tokens are single-use: reset the widget either way.
+      setCheckCaptchaToken("");
+      setCaptchaReset((n) => n + 1);
+      if (typeof data.freeChecksRemaining === "number") {
+        setFreeRemaining(data.freeChecksRemaining);
+      }
       if (!res.ok || !data.result) {
+        if (data.signupRequired) {
+          setFreeRemaining(0);
+          setAuthMode("register");
+          setAuthError("");
+          setAuthOpen(true);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
         throw new Error(data.error ?? "The check failed. Please try again.");
       }
       setResult(data.result);
-      setPsi(data.psi ?? null);
       setStrategy("mobile");
-      setUnlocked(false);
+      setDetailLocked(data.detailLocked !== false);
+      setUnlocked(data.detailLocked === false);
+      setCurrentReportId(data.reportId ?? null);
+      if (data.reportId) void loadSavedReports();
       setLeadSaved(false);
       setHistory((prev) => {
         const next = [
@@ -281,6 +448,10 @@ export default function Home() {
       inputRef.current?.focus();
       return;
     }
+    if (!account && RECAPTCHA_SITE_KEY && !checkCaptchaToken) {
+      setUrlError("Please tick the reCAPTCHA box first, then run the check.");
+      return;
+    }
     void runCheck(value);
   }
 
@@ -303,6 +474,96 @@ export default function Home() {
     } catch (error) {
       setEmailError(error instanceof Error ? error.message : "Could not save that email. Try again.");
     }
+  }
+
+  async function submitAuth(event: FormEvent) {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      const res = await fetch(`/api/auth/${authMode}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email: authEmail.trim(),
+          password: authPassword,
+          name: authMode === "register" ? authName.trim() : undefined,
+          recaptchaToken:
+            authMode === "register" ? authCaptchaToken || undefined : undefined,
+        }),
+      });
+      const data = (await res.json()) as { user?: AccountUser; error?: string };
+      setAuthCaptchaToken("");
+      setCaptchaReset((n) => n + 1);
+      if (!res.ok || !data.user) {
+        throw new Error(data.error ?? "Could not complete that. Please try again.");
+      }
+      setAccount(data.user);
+      setFreeRemaining(null);
+      setAuthPassword("");
+      setAuthOpen(false);
+      void loadSavedReports();
+      // If a locked result is on screen, re-run it so the detailed report
+      // and saved history apply to it straight away.
+      if (result && detailLocked) void runCheck(result.finalUrl);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not complete that. Try again.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function logout() {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      /* ignore */
+    }
+    setAccount(null);
+    setSavedReports([]);
+    setCurrentReportId(null);
+    setDetailLocked(true);
+    setUnlocked(false);
+  }
+
+  async function openSavedReport(id: string) {
+    try {
+      const res = await fetch(`/api/reports/${id}`);
+      const data = (await res.json()) as {
+        report?: { id: string; result: CheckResult };
+        error?: string;
+      };
+      if (!res.ok || !data.report) {
+        throw new Error(data.error ?? "Could not open that report.");
+      }
+      setResult(data.report.result);
+      setStrategy("mobile");
+      setDetailLocked(false);
+      setUnlocked(true);
+      setCurrentReportId(data.report.id);
+      setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
+    } catch (error) {
+      setUrlError(error instanceof Error ? error.message : "Could not open that report.");
+    }
+  }
+
+  async function deleteSavedReport(id: string) {
+    try {
+      const res = await fetch(`/api/reports/${id}`, { method: "DELETE" });
+      if (!res.ok) return;
+      setSavedReports((prev) => prev.filter((report) => report.id !== id));
+      if (currentReportId === id) setCurrentReportId(null);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function downloadPdf(reportId: string | null) {
+    if (!reportId) return;
+    const a = document.createElement("a");
+    a.href = `/api/reports/${reportId}/pdf`;
+    a.download = "";
+    a.click();
   }
 
   function downloadReport() {
@@ -329,11 +590,6 @@ export default function Home() {
     }
   }
 
-  const psiStrategy = psi ? (psi[strategy] ?? psi.mobile ?? psi.desktop) : null;
-  const googlePrimary =
-    psiStrategy !== null &&
-    psiStrategy.scores.performance !== null &&
-    psiStrategy.scores.seo !== null;
   const profile = result ? result.profiles[strategy] : null;
   const speedIssues = profile?.issues ?? result?.issues.filter((i) => i.category === "speed") ?? [];
   const seoIssues = result?.issues.filter((i) => i.category === "seo") ?? [];
@@ -349,10 +605,129 @@ export default function Home() {
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/shiviteq-logo.png" alt="Shiviteq" />
           </a>
-          <a className="site" href="https://shiviteq.co.in" target="_blank" rel="noreferrer">
-            shiviteq.co.in <ArrowRight size={16} aria-hidden />
-          </a>
+          <div className="brand-actions">
+            <a className="site" href="https://shiviteq.co.in" target="_blank" rel="noreferrer">
+              shiviteq.co.in <ArrowRight size={16} aria-hidden />
+            </a>
+            {account ? (
+              <>
+                <span className="account-email" title={account.email}>
+                  <User size={15} aria-hidden /> {account.name || account.email}
+                </span>
+                <button type="button" className="account-btn" onClick={() => void logout()}>
+                  <LogOut size={15} aria-hidden /> Log out
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="account-btn account-btn-lime"
+                onClick={() => {
+                  setAuthMode("login");
+                  setAuthError("");
+                  setAuthOpen((open) => !open);
+                }}
+                aria-expanded={authOpen}
+              >
+                <User size={15} aria-hidden /> Log in
+              </button>
+            )}
+          </div>
         </div>
+        {authOpen && !account && (
+          <div className="wrap">
+            <form className="auth-panel" onSubmit={(e) => void submitAuth(e)} noValidate>
+              <div className="auth-head">
+                <h2>{authMode === "register" ? "Create your free account" : "Welcome back"}</h2>
+                <button
+                  type="button"
+                  className="auth-close"
+                  aria-label="Close account form"
+                  onClick={() => setAuthOpen(false)}
+                >
+                  <X size={18} aria-hidden />
+                </button>
+              </div>
+              <p className="auth-sub">
+                A free account unlocks the detailed report (exact evidence + fix steps),
+                saved check history and PDF export.
+              </p>
+              {!accountsConfigured && (
+                <p className="form-error" role="alert">
+                  <AlertTriangle size={16} aria-hidden /> Accounts are not switched on for this
+                  deployment yet — free checks still work.
+                </p>
+              )}
+              {authMode === "register" && (
+                <>
+                  <label htmlFor="auth-name">Name (optional)</label>
+                  <input
+                    id="auth-name"
+                    type="text"
+                    autoComplete="name"
+                    placeholder="Your name"
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                  />
+                </>
+              )}
+              <label htmlFor="auth-email">Email</label>
+              <input
+                id="auth-email"
+                type="email"
+                autoComplete="email"
+                placeholder="you@company.com"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                aria-invalid={authError ? true : undefined}
+              />
+              <label htmlFor="auth-password">Password</label>
+              <input
+                id="auth-password"
+                type="password"
+                autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                placeholder={authMode === "register" ? "At least 8 characters" : "Your password"}
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                aria-invalid={authError ? true : undefined}
+              />
+              {authError && (
+                <p className="form-error" role="alert">
+                  <AlertTriangle size={16} aria-hidden /> {authError}
+                </p>
+              )}
+              {authMode === "register" && (
+                <RecaptchaWidget
+                  key={`auth-${captchaReset}`}
+                  onToken={setAuthCaptchaToken}
+                />
+              )}
+              <button type="submit" className="btn-lime auth-submit" disabled={authBusy}>
+                {authBusy ? (
+                  <>
+                    <Loader2 size={18} className="spin" aria-hidden /> Please wait…
+                  </>
+                ) : authMode === "register" ? (
+                  "Create free account"
+                ) : (
+                  "Log in"
+                )}
+              </button>
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setAuthMode(authMode === "register" ? "login" : "register");
+                  setAuthError("");
+                }}
+              >
+                {authMode === "register"
+                  ? "Already have an account? Log in"
+                  : "New here? Create a free account"}
+              </button>
+            </form>
+          </div>
+        )}
       </header>
 
       <section className="hero">
@@ -396,6 +771,19 @@ export default function Home() {
                 )}
               </button>
             </div>
+            {!account && (
+              <RecaptchaWidget
+                key={`check-${captchaReset}`}
+                onToken={setCheckCaptchaToken}
+              />
+            )}
+            {!account && freeRemaining !== null && (
+              <p className="free-note" role="status">
+                {freeRemaining > 0
+                  ? `${freeRemaining} free check${freeRemaining === 1 ? "" : "s"} left without an account. After that, a free account keeps checking unlimited.`
+                  : "Your free checks are used. Create a free account to keep checking unlimited, with detailed fixes, history and PDF."}
+              </p>
+            )}
             {urlError && (
               <p className="form-error" role="alert">
                 <AlertTriangle size={16} aria-hidden /> {urlError}
@@ -412,10 +800,13 @@ export default function Home() {
           </form>
           <div className="hero-points">
             <span>
-              <Check size={16} className="ok" aria-hidden /> Free scores, no sign-up
+              <Check size={16} className="ok" aria-hidden /> 2 free checks, no sign-up needed
             </span>
             <span>
               <Check size={16} className="ok" aria-hidden /> Measured live from your real page
+            </span>
+            <span>
+              <Check size={16} className="ok" aria-hidden /> Detailed report, history + PDF with a free account
             </span>
             <button
               type="button"
@@ -471,9 +862,7 @@ export default function Home() {
                   </div>
 
                   <p className="muted" style={{ textAlign: "center", fontSize: 12, fontWeight: 500, letterSpacing: "0.04em", margin: "24px 0 0" }}>
-                    {googlePrimary
-                      ? `GOOGLE PAGESPEED (LIGHTHOUSE) — ${psiStrategy.strategy.toUpperCase()}`
-                      : "SHIVITEQ ESTIMATE — CALCULATED FROM THE LIVE MEASUREMENTS BELOW, CALIBRATED AGAINST GOOGLE PAGESPEED"}
+                    {"SHIVITEQ OWN ENGINE — MEASURED LIVE, NO THIRD-PARTY SCORING API"}
                   </p>
                   <div className="strategy-toggle" role="group" aria-label="Device">
                     {(["mobile", "desktop"] as const).map((option) => (
@@ -494,31 +883,22 @@ export default function Home() {
                   </div>
                   <div className="gauges" style={{ marginTop: 12 }}>
                     <ScoreGauge
-                      score={googlePrimary ? (psiStrategy.scores.performance as number) : (profile?.speedScore ?? result.speedScore)}
-                      label={googlePrimary ? "Performance" : "Speed score (estimate)"}
+                      score={profile?.speedScore ?? result.speedScore}
+                      label="Speed score (Shiviteq)"
                       icon={<Zap size={16} style={{ color: "var(--accent)" }} aria-hidden />}
                     />
                     <ScoreGauge
-                      score={googlePrimary ? (psiStrategy.scores.seo as number) : result.seoScore}
+                      score={result.seoScore}
                       label="SEO score"
                       icon={<Search size={16} style={{ color: "var(--accent)" }} aria-hidden />}
                     />
                   </div>
-                  {googlePrimary ? (
-                    <p className="muted small" style={{ textAlign: "center", margin: "12px 0 0" }}>
-                      Shiviteq estimate for comparison: Speed {profile?.speedScore ?? result.speedScore} · SEO {result.seoScore}
-                    </p>
-                  ) : (
-                    <p className="muted small" style={{ textAlign: "center", margin: "12px 0 0" }}>
-                      Google PageSpeed is not connected yet — these are Shiviteq estimates from live
-                      measurements. Add a free PAGESPEED_API_KEY to show official Lighthouse scores.
-                    </p>
-                  )}
+                  <p className="muted small" style={{ textAlign: "center", margin: "12px 0 0" }}>Shiviteq own measurement engine — live fetch, resource sizing, cache/compression/DOM analysis. Modeled FCP/LCP are estimates, not Google scores.</p>
 
                   <p className="verdict">
                     {result.issues.length === 0
                       ? "No significant issues found — this page is in great shape."
-                      : `Found ${visibleIssues.length} issue${visibleIssues.length !== 1 ? "s" : ""} (${highCount} high impact): ${speedIssues.length} affecting ${strategy} speed, ${seoIssues.length} affecting SEO. The free list below names them; the Pro report shows the exact cause and fix for each.`}
+                      : `Found ${visibleIssues.length} issue${visibleIssues.length !== 1 ? "s" : ""} (${highCount} high impact): ${speedIssues.length} affecting ${strategy} speed, ${seoIssues.length} affecting SEO. The free list below names them; ${detailLocked ? "log in with a free account to see" : "the detailed report below shows"} the exact cause and fix for each.`}
                   </p>
 
                   <div className="metrics">
@@ -586,98 +966,11 @@ export default function Home() {
                       hint="Modeled largest content paint"
                       tone={m.estLcpMs === null ? "neutral" : m.estLcpMs <= 2500 ? "good" : m.estLcpMs <= 4000 ? "warn" : "bad"}
                     />
+                    <Metric label="Est. FCP" value={`${(m.estFcpMs / 1000).toFixed(1)}s`} hint="Modeled first content paint" tone={m.estFcpMs <= 1800 ? "good" : m.estFcpMs <= 3000 ? "warn" : "bad"} />
+                    <Metric label="DOM / inline code" value={`${m.domNodes} / ${formatBytes(m.inlineScriptStyleBytes)}`} hint={`${m.weakCacheResources} weak-cache · ${m.uncompressedTextResources} uncompressed text`} tone={m.domNodes <= 1500 ? "good" : "warn"} />
                   </div>
+                  <AdvancedSections result={result} strategy={strategy} />
 
-                  <AdvancedSections result={result} strategy={strategy} psiStrategy={psiStrategy} />
-
-                  {psiStrategy && (
-                    <div className="psi" aria-label="Google PageSpeed Lighthouse details">
-                      <h3>Google PageSpeed (Lighthouse, {psiStrategy.strategy})</h3>
-                      <div className="psi-scores">
-                        {(
-                          [
-                            ["Performance", psiStrategy.scores.performance],
-                            ["SEO", psiStrategy.scores.seo],
-                            ["Accessibility", psiStrategy.scores.accessibility],
-                            ["Best practices", psiStrategy.scores.bestPractices],
-                          ] as [string, number | null][]
-                        ).map(([label, value]) => (
-                          <div className="psi-score" key={label}>
-                            <b style={{ color: value !== null ? scoreColor(value) : "var(--dim)" }}>
-                              {value ?? "—"}
-                            </b>
-                            <span>{label}</span>
-                          </div>
-                        ))}
-                      </div>
-                      {psiStrategy.metrics.length > 0 && (
-                        <div className="psi-metrics">
-                          {psiStrategy.metrics.map((metric) => (
-                            <div key={metric.label}>
-                              <span>{metric.label}</span>
-                              <b className="mono">{metric.value}</b>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {psiStrategy.opportunities.length > 0 && (
-                        <>
-                          <h4 className="psi-subhead">Opportunities — exact estimated savings</h4>
-                          <ul className="psi-audits">
-                            {psiStrategy.opportunities.map((audit) => (
-                              <li key={audit.id}>
-                                <span style={{ minWidth: 0 }}>
-                                  <span style={{ fontWeight: 500 }}>{audit.title}</span>
-                                  {audit.displayValue && (
-                                    <span className="muted small" style={{ display: "block" }}>
-                                      {audit.displayValue}
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="savings">
-                                  {audit.savingsMs !== null && <>−{(audit.savingsMs / 1000).toFixed(2)}s</>}
-                                  {audit.savingsMs !== null && audit.savingsBytes !== null && " · "}
-                                  {audit.savingsBytes !== null && <>−{formatBytes(audit.savingsBytes)}</>}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                          <p className="muted small" style={{ margin: "8px 0 0" }}>
-                            Step-by-step fixes for these are in the Pro detailed report below.
-                          </p>
-                        </>
-                      )}
-                      {psiStrategy.diagnostics.length > 0 && (
-                        <>
-                          <h4 className="psi-subhead">Diagnostics</h4>
-                          <ul className="psi-audits">
-                            {psiStrategy.diagnostics.map((audit) => (
-                              <li key={audit.id}>
-                                <span style={{ fontWeight: 500 }}>{audit.title}</span>
-                                {audit.displayValue && <span className="mono small muted">{audit.displayValue}</span>}
-                              </li>
-                            ))}
-                          </ul>
-                        </>
-                      )}
-                    </div>
-                  )}
-
-                  {!psi && hostOf(result.finalUrl) === "shiviteq.co.in" && (
-                    <div className="psi" aria-label="Accuracy check versus Google PageSpeed">
-                      <h3>Accuracy check vs Google PageSpeed</h3>
-                      <p className="muted small" style={{ margin: "4px 0 0", lineHeight: 1.55 }}>
-                        Google PageSpeed Insights for shiviteq.co.in, checked 23 Dec 2026: mobile Performance{" "}
-                        <b>94</b>, SEO <b>100</b> (FCP 1.8s · LCP 2.9s · CLS 0 · TBT 0ms); desktop{" "}
-                        <b>100 / 100</b>. This check's Shiviteq estimate: Speed <b>{result.profiles.mobile.speedScore}</b> (
-                        {result.speedScore - 94 >= 0 ? "+" : ""}
-                        {result.speedScore - 94} vs Google mobile), SEO <b>{result.seoScore}</b> (
-                        {result.seoScore - 100 >= 0 ? "+" : ""}
-                        {result.seoScore - 100}). Google runs a lab test from its own servers; this checker
-                        measures the live page from its server, so small differences are expected.
-                      </p>
-                    </div>
-                  )}
                 </div>
 
                 {result.issues.length > 0 && (
@@ -731,21 +1024,39 @@ export default function Home() {
                   </ul>
                 </section>
 
-                <section id="pro-report" aria-label="Pro detailed report" className="pro">
+                {result.advancedSeo && <AdvancedSeoSection result={result} />}
+
+                <section id="pro-report" aria-label="Detailed report" className="pro">
                   <div className="pro-head">
                     <div>
                       <h3>
-                        <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Pro detailed report
+                        <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Detailed report
                       </h3>
                       <p className="pro-sub">
                         Exactly what is impacting {hostOf(result.finalUrl)} — the specific files, tags and values
                         we measured — and the step-by-step fix for every issue, in priority order.
+                        {detailLocked
+                          ? " Free with an account, with saved history and PDF export."
+                          : currentReportId
+                            ? " Saved to your account history."
+                            : ""}
                       </p>
                     </div>
                     {unlocked && (
-                      <button type="button" className="btn-download" onClick={downloadReport}>
-                        <Download size={16} aria-hidden /> Download report
-                      </button>
+                      <div className="btn-row">
+                        <button
+                          type="button"
+                          className="btn-download"
+                          onClick={() => downloadPdf(currentReportId)}
+                          disabled={!currentReportId}
+                          title={currentReportId ? "Download this report as PDF" : "Run a check while logged in to save and export PDF"}
+                        >
+                          <FileDown size={16} aria-hidden /> Download PDF
+                        </button>
+                        <button type="button" className="btn-download btn-download-ghost" onClick={downloadReport}>
+                          <Download size={16} aria-hidden /> Markdown
+                        </button>
+                      </div>
                     )}
                   </div>
 
@@ -756,7 +1067,7 @@ export default function Home() {
                           "Exact evidence: the heaviest files, missing tags, real values",
                           "Why each issue hurts speed or rankings",
                           "Step-by-step fix instructions you can hand to a developer",
-                          "Prioritised action plan + downloadable report",
+                          "Prioritised action plan, saved history + PDF export",
                         ].map((line) => (
                           <li key={line}>
                             <Sparkles size={16} style={{ color: "var(--lime-bright)", flexShrink: 0, marginTop: 2 }} aria-hidden />
@@ -764,14 +1075,40 @@ export default function Home() {
                           </li>
                         ))}
                       </ul>
+                      <div className="auth-cta-row">
+                        <button
+                          type="button"
+                          className="btn-lime"
+                          onClick={() => {
+                            setAuthMode("register");
+                            setAuthError("");
+                            setAuthOpen(true);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }}
+                        >
+                          <User size={18} aria-hidden /> Create free account to unlock
+                        </button>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => {
+                            setAuthMode("login");
+                            setAuthError("");
+                            setAuthOpen(true);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }}
+                        >
+                          Already have an account? Log in
+                        </button>
+                      </div>
                       {leadSaved ? (
                         <p className="saved-note" role="status">
                           <Check size={16} style={{ color: "var(--lime-bright)" }} aria-hidden />
-                          Saved — Shiviteq will email you about the Pro report for {hostOf(result.finalUrl)}.
+                          Saved — Shiviteq will email you when Pro plans launch.
                         </p>
                       ) : (
                         <form className="lead-form" onSubmit={(e) => void submitLead(e)} noValidate>
-                          <label htmlFor="lead-email">Email for Pro report details</label>
+                          <label htmlFor="lead-email">Want Pro plans (multi-page audits, monitoring) when they launch? Leave your email</label>
                           <div className="lead-row">
                             <div className="input-shell">
                               <Mail size={20} aria-hidden />
@@ -786,7 +1123,7 @@ export default function Home() {
                               />
                             </div>
                             <button type="submit" className="btn-lime">
-                              <Crown size={18} aria-hidden /> Get Pro report
+                              <Crown size={18} aria-hidden /> Notify me
                             </button>
                           </div>
                           {emailError && (
@@ -796,12 +1133,9 @@ export default function Home() {
                           )}
                         </form>
                       )}
-                      <button type="button" className="link-btn preview-link" onClick={() => setUnlocked(true)}>
-                        <Lock size={16} aria-hidden /> Preview the full Pro report now (demo — payment not connected yet)
-                      </button>
                     </>
                   ) : (
-                    <DetailedReport result={result} psi={psiStrategy} device={strategy} />
+                    <DetailedReport result={result} device={strategy} />
                   )}
                 </section>
               </section>
@@ -811,7 +1145,7 @@ export default function Home() {
                   {
                     icon: <Gauge size={24} className="accent-icon" aria-hidden />,
                     title: "Free speed + SEO scores",
-                    body: "Live measurement of server response, page weight, requests, and 18 on-page SEO checks — in seconds, no sign-up.",
+                    body: "Live measurement of server response, page weight, requests, and 20 on-page SEO checks — in seconds, no sign-up.",
                   },
                   {
                     icon: <Search size={24} className="accent-icon" aria-hidden />,
@@ -821,7 +1155,7 @@ export default function Home() {
                   {
                     icon: <Wrench size={24} className="accent-icon" aria-hidden />,
                     title: "Step-by-step fixes",
-                    body: "The Pro report turns every issue into clear fix steps you or your developer can follow, plus a downloadable report.",
+                    body: "Log in with a free account and every issue becomes clear fix steps you or your developer can follow, with saved history and PDF export.",
                   },
                 ].map((card) => (
                   <div className="card" key={card.title}>
@@ -834,16 +1168,16 @@ export default function Home() {
             )}
           </div>
 
-          <section aria-label="Free and Pro plans" className="plans">
-            <h2>Free check. Pro answers.</h2>
+          <section aria-label="Free check and free account" className="plans">
+            <h2>Free check. Free account for the answers.</h2>
             <div className="plan-grid">
               <div className="card plan-free">
                 <h3>Free</h3>
                 <p className="muted small" style={{ margin: "4px 0 0" }}>
-                  For a quick health check, like PageSpeed.
+                  For a quick health check in seconds.
                 </p>
                 <ul>
-                  {["Speed score + SEO score", "Server response, page weight, requests", "18-point SEO checklist", "Issue list ranked by impact"].map(
+                  {["Speed score + SEO score", "Server response, page weight, requests", "20-point SEO checklist + advanced keyword analysis", "Issue list ranked by impact"].map(
                     (line) => (
                       <li key={line}>
                         <Check size={16} style={{ color: "var(--good)", flexShrink: 0, marginTop: 2 }} aria-hidden />
@@ -865,7 +1199,7 @@ export default function Home() {
               </div>
               <div className="plan-pro">
                 <h3>
-                  <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Pro detailed report
+                  <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Free account — detailed report
                 </h3>
                 <p className="small" style={{ color: "#cbd5e1", margin: "4px 0 0" }}>
                   For owners who want the fix, not just the score.
@@ -876,7 +1210,8 @@ export default function Home() {
                     "Exact evidence for every issue — files, tags, values",
                     "Why it matters + step-by-step fix instructions",
                     "Heaviest-resources breakdown",
-                    "Prioritised action plan + downloadable report",
+                    "Prioritised action plan + PDF export",
+                    "Saved check history in your account",
                   ].map((line) => (
                     <li key={line}>
                       <Check size={16} style={{ color: "var(--lime-bright)", flexShrink: 0, marginTop: 2 }} aria-hidden />
@@ -888,7 +1223,12 @@ export default function Home() {
                   type="button"
                   className="plan-cta plan-cta-lime"
                   onClick={() => {
-                    if (result) {
+                    if (!account) {
+                      setAuthMode("register");
+                      setAuthError("");
+                      setAuthOpen(true);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    } else if (result) {
                       document.getElementById("pro-report")?.scrollIntoView({ behavior: "smooth" });
                     } else {
                       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -896,16 +1236,61 @@ export default function Home() {
                     }
                   }}
                 >
-                  {result ? "See my Pro report" : "Check a site to unlock Pro"}
+                  {account ? "See my detailed report" : "Create free account"}
                 </button>
               </div>
             </div>
           </section>
 
+          {account && savedReports.length > 0 && (
+            <section aria-label="Saved reports" className="history">
+              <h2>
+                <History size={20} style={{ color: "var(--accent)" }} aria-hidden /> Your saved reports
+              </h2>
+              <ul className="history-list">
+                {savedReports.map((report) => (
+                  <li key={report.id}>
+                    <button
+                      type="button"
+                      className="open"
+                      aria-label={`Open saved report for ${hostOf(report.finalUrl)}`}
+                      onClick={() => void openSavedReport(report.id)}
+                    >
+                      <span className="host">{hostOf(report.finalUrl)}</span>
+                      <span className="when">{new Date(report.createdAt).toLocaleString()}</span>
+                    </button>
+                    <span className="mono small" style={{ whiteSpace: "nowrap" }}>
+                      <b style={{ color: scoreColor(report.speedScore) }}>{report.speedScore}</b>
+                      <span className="muted"> speed · </span>
+                      <b style={{ color: scoreColor(report.seoScore) }}>{report.seoScore}</b>
+                      <span className="muted"> SEO</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => downloadPdf(report.id)}
+                      aria-label={`Download PDF report for ${hostOf(report.finalUrl)}`}
+                    >
+                      <FileDown size={15} aria-hidden /> PDF
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() => void deleteSavedReport(report.id)}
+                      aria-label={`Delete saved report for ${hostOf(report.finalUrl)}`}
+                    >
+                      <X size={15} aria-hidden />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
           {history.length > 0 && (
             <section aria-label="Past checks" className="history">
               <h2>
-                <History size={20} style={{ color: "var(--accent)" }} aria-hidden /> Past checks
+                <History size={20} style={{ color: "var(--accent)" }} aria-hidden /> Past checks on this device
               </h2>
               <ul className="history-list">
                 {history.map((entry) => (
@@ -938,10 +1323,15 @@ export default function Home() {
             <p style={{ margin: 0 }}>
               <strong style={{ color: "var(--text)" }}>How scores work:</strong> every check fetches the live page,
               measures server response time, HTML and resource sizes, and audits on-page SEO signals plus
-              robots.txt and sitemap. When a Google PageSpeed API key is configured, official Lighthouse scores
-              (mobile + desktop) are the primary result. Otherwise scores are a Shiviteq estimate calculated
-              from the live measurements with the exact deductions shown in the Pro report, calibrated against
-              Google PageSpeed benchmarks in Dec 2026; response times vary with network distance.
+              robots.txt and sitemap. Scores are Shiviteq own-engine scores from live measurements with exact deductions shown; modeled FCP/LCP/load times are estimates and response times vary with network distance. No third-party scoring API is used.
+            </p>
+            <p>
+              <strong style={{ color: "var(--text)" }}>Privacy:</strong> anonymous visitors
+              get 2 free checks; to enforce that limit we store a one-way hash of your IP
+              address and browser type, never the raw address. This site may use Google
+              Analytics (with IP anonymisation) to understand visits, and Google reCAPTCHA
+              to block bots. Account passwords are stored only as strong one-way hashes,
+              and your saved reports are visible only to your account.
             </p>
             <p>
               Built by{" "}
@@ -974,7 +1364,7 @@ function IssueList({ title, icon, issues }: { title: string; icon: ReactNode; is
               <span style={{ minWidth: 0 }}>
                 <span className="t">{issue.title}</span>
                 <span className="lock-note">
-                  <Lock size={12} aria-hidden /> Exact cause + fix in Pro report
+                  <Lock size={12} aria-hidden /> Exact cause + fix in detailed report
                 </span>
               </span>
               <ImpactBadge issue={issue} />
@@ -1032,15 +1422,7 @@ function DetailedIssueCard({ issue, defaultOpen }: { issue: Issue; defaultOpen: 
   );
 }
 
-function DetailedReport({
-  result,
-  psi,
-  device,
-}: {
-  result: CheckResult;
-  psi: PageSpeedResult["mobile"];
-  device: "mobile" | "desktop";
-}) {
+function DetailedReport({ result, device }: { result: CheckResult; device: "mobile" | "desktop" }) {
   const allIssues = [
     ...result.profiles[device].issues,
     ...result.issues.filter((i) => i.category === "seo"),
@@ -1080,45 +1462,6 @@ function DetailedReport({
           </p>
         )}
       </div>
-      {psi && (psi.opportunities.length > 0 || psi.diagnostics.length > 0) && (
-        <div className="resources">
-          <h4>Google PageSpeed fixes ({psi.strategy}) — exact impact and how to solve</h4>
-          <div className="detail-list" style={{ marginTop: 10 }}>
-            {[...psi.opportunities, ...psi.diagnostics].map((audit) => (
-              <div className="detail-card" key={audit.id}>
-                <div className="detail-body" style={{ paddingTop: 14 }}>
-                  <div>
-                    <h5>
-                      {audit.title}
-                      {(audit.savingsMs !== null || audit.savingsBytes !== null) && (
-                        <span className="mono" style={{ color: "#fcd34d", fontWeight: 600 }}>
-                          {" "}
-                          — save{" "}
-                          {audit.savingsMs !== null && `${(audit.savingsMs / 1000).toFixed(2)}s`}
-                          {audit.savingsMs !== null && audit.savingsBytes !== null && " · "}
-                          {audit.savingsBytes !== null && formatBytes(audit.savingsBytes)}
-                        </span>
-                      )}
-                    </h5>
-                    {audit.displayValue && <p>{audit.displayValue}</p>}
-                    {audit.description && <p>{audit.description}</p>}
-                  </div>
-                  {audit.fix.length > 0 && (
-                    <div>
-                      <h5>How to fix it</h5>
-                      <ol className="fix-steps">
-                        {audit.fix.map((step, i) => (
-                          <li key={i}>{step}</li>
-                        ))}
-                      </ol>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
       {result.profiles[device].resources.length > 0 && (
         <div className="resources">
           <h4>Heaviest resources on the page</h4>
@@ -1140,8 +1483,8 @@ function DetailedReport({
         </div>
       )}
       <p className="small" style={{ color: "#94a3b8", marginTop: 20 }}>
-        Demo preview unlocked — in production this report opens after payment. Want Shiviteq to fix these issues
-        for you? Visit{" "}
+        This detailed report is saved in your account history — download the PDF above to share it.
+        Want Shiviteq to fix these issues for you? Visit{" "}
         <a href="https://shiviteq.co.in" target="_blank" rel="noreferrer" style={{ color: "#7dd3fc", fontWeight: 500 }}>
           shiviteq.co.in
         </a>
@@ -1156,15 +1499,92 @@ function modeledMs(bytes: number | null, durationMs: number, device: "mobile" | 
   return Math.round(bytes / (device === "mobile" ? 200 : 1250) + (device === "mobile" ? 150 : 40));
 }
 
-function AdvancedSections({
-  result,
-  strategy,
-  psiStrategy,
-}: {
-  result: CheckResult;
-  strategy: "mobile" | "desktop";
-  psiStrategy: PageSpeedResult["mobile"];
-}) {
+function AdvancedSeoSection({ result }: { result: CheckResult }) {
+  const seo = result.advancedSeo;
+  if (!seo) return null;
+  return (
+    <section aria-label="Advanced SEO analysis" className="card" style={{ marginTop: 24 }}>
+      <h3 className="section">
+        <Search size={20} style={{ color: "var(--accent)" }} aria-hidden /> Advanced SEO analysis
+      </h3>
+      <p className="muted small" style={{ margin: "6px 0 0" }}>
+        Shiviteq own-engine on-page analysis: keyword strength, content, links and structure.
+        Keyword strength is placement + frequency on this page — not search volume and not a Google ranking.
+      </p>
+
+      <h4 className="seo-subhead">Keyword strength</h4>
+      {seo.keywords.length > 0 ? (
+        <ul className="keyword-list">
+          {seo.keywords.map((keyword) => (
+            <li key={keyword.phrase}>
+              <span className="keyword-main">
+                <span className="keyword-phrase">{keyword.phrase}</span>
+                <span className="muted small">
+                  {keyword.count} uses · {keyword.densityPercent}% density
+                  {[
+                    keyword.inTitle ? "title" : "",
+                    keyword.inH1 ? "H1" : "",
+                    keyword.inMetaDescription ? "meta" : "",
+                    keyword.inHeadings ? "headings" : "",
+                    keyword.inUrl ? "URL" : "",
+                    keyword.inImageAlt ? "image alt" : "",
+                  ]
+                    .filter(Boolean)
+                    .map((place) => ` · in ${place}`)
+                    .join("")}
+                </span>
+              </span>
+              <span className="keyword-bar" aria-label={`Strength ${keyword.strength} out of 100`}>
+                <span style={{ width: `${keyword.strength}%` }} />
+              </span>
+              <b className="mono" style={{ color: scoreColor(keyword.strength) }}>
+                {keyword.strength}
+              </b>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted small">Not enough visible text on this page to measure keyword strength.</p>
+      )}
+
+      <div className="grid-2" style={{ marginTop: 8 }}>
+        <div>
+          <h4 className="seo-subhead">Content</h4>
+          <dl className="seo-stats">
+            <div><dt>Words / paragraphs</dt><dd className="mono">~{seo.content.wordCount} / {seo.content.paragraphCount}</dd></div>
+            <div><dt>Avg sentence</dt><dd className="mono">{seo.content.avgSentenceWords} words</dd></div>
+            <div><dt>Reading ease</dt><dd className="mono">{seo.content.readingEase !== null ? `${seo.content.readingEase}/100` : "—"}</dd></div>
+            <div><dt>Text / HTML</dt><dd className="mono">{seo.content.textToHtmlPercent}%</dd></div>
+            <div><dt>Headings (H2)</dt><dd className="mono">{seo.content.headingCount} ({seo.content.h2Count})</dd></div>
+          </dl>
+        </div>
+        <div>
+          <h4 className="seo-subhead">Links &amp; structure</h4>
+          <dl className="seo-stats">
+            <div><dt>Internal links</dt><dd className="mono">{seo.links.internal} ({seo.links.uniqueInternalTargets} pages)</dd></div>
+            <div><dt>External / nofollow</dt><dd className="mono">{seo.links.external} / {seo.links.nofollow}</dd></div>
+            <div><dt>Generic anchors</dt><dd className="mono">{seo.links.genericAnchors}</dd></div>
+            <div><dt>Schema types</dt><dd>{seo.structure.schemaTypes.length ? seo.structure.schemaTypes.join(", ") : "None found"}</dd></div>
+            <div><dt>Canonical</dt><dd>{seo.structure.canonicalSelfReferencing === null ? "Missing" : seo.structure.canonicalSelfReferencing ? "Self-referencing" : "Points elsewhere"}</dd></div>
+            <div><dt>hreflang / Open Graph</dt><dd className="mono">{seo.structure.hreflangCount} / {seo.structure.openGraphComplete ? "complete" : "incomplete"}</dd></div>
+          </dl>
+          {seo.links.topInternalTargets.length > 0 && (
+            <p className="muted small" style={{ marginTop: 12, overflowWrap: "anywhere" }}>
+              Most-linked internal pages:{" "}
+              {seo.links.topInternalTargets.map((target) => `${target.url} (${target.count})`).join(" · ")}
+            </p>
+          )}
+        </div>
+      </div>
+
+      <p className="ranking-note">
+        <Lock size={14} aria-hidden /> <strong>Google ranking: not shown.</strong> {seo.ranking.reason}
+      </p>
+    </section>
+  );
+}
+
+function AdvancedSections({ result, strategy }: { result: CheckResult; strategy: "mobile" | "desktop" }) {
   const [filter, setFilter] = useState<"all" | "image" | "script" | "style" | "font" | "other">("all");
   const profile = result.profiles[strategy];
   const resources = [...profile.resources].sort((a, b) => a.order - b.order);
@@ -1172,8 +1592,7 @@ function AdvancedSections({
   const maxMs = Math.max(1, ...filtered.map((r) => modeledMs(r.bytes, r.durationMs, strategy)));
   const images = profile.images;
   const lcp = profile.lcpImage;
-  const screenshot = psiStrategy?.screenshot ?? null;
-  const previewImage = screenshot ?? result.seoDetail.ogImage;
+  const previewImage = result.seoDetail.ogImage;
   const typeColor: Record<string, string> = {
     image: "#a3e635",
     script: "#fbbf24",
@@ -1190,16 +1609,10 @@ function AdvancedSections({
             <div className="card preview-card">
               <SafeImg
                 src={previewImage}
-                alt={
-                  screenshot
-                    ? `Google Lighthouse screenshot of ${hostOf(result.finalUrl)} on ${strategy}`
-                    : `Social preview image of ${hostOf(result.finalUrl)}`
-                }
+                alt={`Social preview image of ${hostOf(result.finalUrl)}`}
               />
               <p className="muted small" style={{ padding: "12px 16px", margin: 0 }}>
-                {screenshot
-                  ? `Google Lighthouse final screenshot (${strategy})`
-                  : "Page preview image (og:image — connect Google PageSpeed for a real screenshot)"}
+                Page preview image (og:image from the checked site)
               </p>
             </div>
           )}
@@ -1227,7 +1640,6 @@ function AdvancedSections({
                     {["png", "jpg", "jpeg"].includes(lcp.format) && <li>Legacy format — WebP/AVIF would load faster.</li>}
                     {(lcp.loading ?? "").toLowerCase() === "lazy" && <li>Lazy-loaded LCP image delays largest paint.</li>}
                     {(!lcp.width || !lcp.height) && <li>No width/height — layout shift risk.</li>}
-                    {psiStrategy?.lcpElement?.url && <li>Google identified LCP element: {psiStrategy.lcpElement.url}</li>}
                   </ul>
                 </div>
               </div>

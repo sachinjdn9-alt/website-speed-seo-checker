@@ -3,28 +3,35 @@
 A free website speed and SEO checker by [Shiviteq](https://shiviteq.co.in), built to
 bring in users and convert them to a paid detailed report.
 
-**Free check (like PageSpeed):** enter any URL and get separate **Mobile and
+**Free check:** enter any URL and get separate **Mobile and
 Desktop** speed scores and metrics (each measured with that device's user agent
 and network model), an SEO score, measured server response time (TTFB), page
 weight, request counts, modeled load/LCP times, a resource **waterfall**
 (images/scripts/CSS/fonts with size and loading time), an **image inventory**
-with thumbnails, the likely **LCP image**, a page preview (Google screenshot
-when PageSpeed is connected), an 18-point SEO checklist with Google-result
+with thumbnails, the likely **LCP image**, a page preview (og:image), a 20-point SEO checklist with Google-result
 preview and heading outline, and the issue list ranked by impact.
 
-**Pro detailed report (paid):** exactly what is impacting the site — the specific
-heavy files, missing tags and measured values — why each issue matters, and
-step-by-step fix instructions in priority order, plus a downloadable report.
+**Detailed report (free account):** log in to see exactly what is impacting the
+site — the specific heavy files, missing tags and measured values — why each
+issue matters, and step-by-step fix instructions in priority order. Logged-in
+checks are saved to account history and exportable as a PDF (or Markdown).
+Anonymous checks get scores, metrics, the SEO checklist, advanced SEO and issue
+titles; evidence/fixes are withheld server-side until login. Anonymous visitors
+get **2 free checks** (enforced server-side, see below), then a free account is
+required; logged-in users check without a quota.
 
-Scores are calculated from live measurements of the real page (the checker fetches
-the page, sizes its actual resources, and audits on-page SEO plus robots.txt /
-sitemap). Nothing is simulated. When a Google PageSpeed API key is configured,
-real Lighthouse scores and lab metrics are shown alongside, clearly labeled.
+**Advanced SEO (own engine):** keyword strength (on-page placement + frequency),
+content/readability, link profile, schema types, canonical/hreflang structure.
+Actual Google ranking is reported as unavailable — it needs a dated ranking
+source such as the site owner's Search Console data; keyword strength is never
+presented as a ranking.
+
+Scores are Shiviteq own-engine scores from live measurements. No third-party scoring API, no API key, no Google scores. Modeled FCP/LCP/load times are labelled estimates.
 
 ## Tech stack
 
 - Next.js (App Router) + React + TypeScript
-- No database required for v1 (check history is kept in the visitor's browser)
+- Accounts/history need Postgres in production (`DATABASE_URL`, any provider — free Neon/Supabase is enough; tables auto-create). Local dev falls back to a JSON file store. Without `DATABASE_URL`, production free checks still work but accounts refuse rather than lose data on the ephemeral filesystem.
 - Deploys to Vercel with zero config
 
 ## Run locally
@@ -68,33 +75,16 @@ any of them.
 
 | Variable | Purpose |
 | --- | --- |
-| `PAGESPEED_API_KEY` | Free Google PageSpeed Insights API key. When set, official Google Lighthouse results become the **primary** scores: mobile + desktop Performance/SEO/Accessibility/Best Practices, lab metrics (FCP, LCP, CLS, TBT, Speed Index), and opportunities/diagnostics with exact estimated savings (ms/KB) and fixes in the Pro report. Without it, scores are a clearly labeled Shiviteq estimate from live measurements. Setup steps below. |
 | `NEXT_PUBLIC_SITE_URL` | Public URL of the deployment, used for canonical/Open Graph tags, robots.txt and sitemap. |
+| `DATABASE_URL` | Postgres connection string for accounts, sessions and saved reports. Required in production for login/history/PDF. Tables are created automatically. |
+| `CHECKER_DATA_FILE` | Local/self-hosted JSON store path (dev only; never on Vercel). |
+| `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` + `RECAPTCHA_SECRET_KEY` | Google reCAPTCHA v2 checkbox keys (bot protection on anonymous checks + sign-up). Create at google.com/recaptcha/admin, add domains `speed.shiviteq.co.in`, `website-speed-seo-checker.vercel.app`, `localhost`. Set both in Vercel; neither set = captcha off, only one set = checks fail closed. Secret key is server-only, never `NEXT_PUBLIC_`. |
+| `NEXT_PUBLIC_GA_ID` | Google Analytics 4 measurement ID (`G-XXXXXXXXXX`). Optional; leave empty to disable analytics. IP anonymisation is on. No ID is hardcoded. |
 | `LEAD_WEBHOOK_URL` | Receives Pro-report email leads as JSON (`{ email, url, at }`). Point it at a CRM, a Google Sheet webhook, or your own API. Without it, leads are only written to the server log (Vercel → Logs). |
 
 Never commit real keys. `.env.local` is git-ignored; on Vercel use the
 Environment Variables settings.
 
-### Get a free Google PageSpeed API key (2 minutes)
-
-Anonymous PageSpeed quota is shared and usually exhausted, so your own free
-key is what makes official Lighthouse scores work:
-
-1. Go to the [Google Cloud Console](https://console.cloud.google.com/) and
-   create or select a project (any name, e.g. `shiviteq-checker`).
-2. Open **APIs & Services → Library**, search **PageSpeed Insights API**, and
-   click **Enable**.
-3. Open **APIs & Services → Credentials → Create credentials → API key** and
-   copy the key. (Recommended: edit the key and restrict it to the PageSpeed
-   Insights API.)
-4. Locally, put it in `.env.local` as `PAGESPEED_API_KEY=your-key`. On Vercel,
-   add it in **Project Settings → Environment Variables** and redeploy.
-5. Run a check: the gauges should now say "GOOGLE PAGESPEED (LIGHTHOUSE)"
-   with a Mobile/Desktop toggle. If they say "SHIVITEQ ESTIMATE", the key is
-   missing or Google rejected it — check Vercel logs.
-
-The free quota (25,000 queries/day at time of writing) is far more than a
-checker site needs; each check uses 2 queries (mobile + desktop).
 
 ## Project structure
 
@@ -104,49 +94,50 @@ app/
   layout.tsx            SEO metadata (title, description, Open Graph, Twitter)
   globals.css           Shiviteq brand styling, responsive, light + dark
   robots.ts, sitemap.ts SEO files for the checker site itself
-  api/check/route.ts    POST { url } -> measured check (+ Lighthouse if key set)
-  api/lead/route.ts     POST { email, url } -> Pro-report lead capture
+  api/check/route.ts    POST { url } -> own-engine check (detail gated by login, saved when logged in)
+  api/auth/*/route.ts   Register / login / logout / me (scrypt passwords, hashed session tokens)
+  api/reports/          Saved history list, owner-only report, owner-only PDF download
+  api/lead/route.ts     POST { email, url } -> Pro-interest lead capture
 lib/
   engine.ts             The measurement engine: fetch, timing, resource sizing,
-                        SEO parsing, scoring, issues with evidence + fixes
-  pagespeed.ts          Optional Google PageSpeed Insights (Lighthouse) client
+                        SEO parsing, scoring, issues with evidence + fixes,
+                        advanced SEO (keyword strength, content, links, structure)
+  store.ts              Postgres (DATABASE_URL) or local JSON file store
+  auth.ts               Password hashing, sessions, origin + rate-limit guards
+  recaptcha.ts          reCAPTCHA v2 server verification (env keys only)
+  quota.ts              2-free-anonymous-checks quota (hashed IP+UA counter
+                        in the store + signed cookie), then sign-up required
+  pdf.ts                Dependency-free multi-page PDF report generator
 public/
   shiviteq-logo.png     Shiviteq brand logo
 ```
 
 ## How scoring works
 
-When `PAGESPEED_API_KEY` is set, the headline scores are Google's own
-Lighthouse scores. The Shiviteq estimate below is the fallback and the
-comparison line, calibrated against Google PageSpeed benchmarks in Dec 2026
-(shiviteq.co.in: Google mobile Performance 94 / SEO 100, Shiviteq estimate
-93 / 99 after calibration).
+Headline scores are Shiviteq own-engine scores, calibrated Dec 2026 so shiviteq.co.in lands ~91–95 mobile (historical Google mobile was 94; that was only a calibration reference, not a runtime dependency).
 
-- **Speed score (estimate)** starts at 100 and deducts points for measured problems:
+- **Speed score (Shiviteq)** starts at 100 and deducts points for measured problems:
   slow TTFB, heavy HTML, total page weight, too many requests, render-blocking
   CSS/JS, missing compression, non-HTTPS, oversized or legacy-format images,
   missing lazy-loading/dimensions, many third-party domains, redirect chains,
   and heavy JavaScript. Every deduction is an issue in the report with the exact
   evidence and its point cost, so the score is fully explainable.
-- **SEO score** is the weighted pass rate of 18 checks: title, meta description,
+- **SEO score** is the weighted pass rate of 20 checks: title, meta description,
   H1, heading order, canonical, indexability, HTTPS, viewport, language, Open
   Graph, Twitter card, structured data, image alt text, robots.txt, sitemap,
-  content depth, internal linking, and favicon.
+  content depth, internal linking, favicon, charset, and responsive images.
 
 Private/localhost addresses are blocked, fetches are time-boxed, and resource
 sizing uses HEAD/range requests so checks stay fast.
 
 ## Turning on paid Pro reports
 
-The UI already separates the free check from the Pro detailed report, and email
-leads are captured. Two steps remain before charging real money:
+The detailed report is gated server-side behind a free account, checks are
+saved per user, and PDF export is owner-only. Email leads are captured for
+future Pro plans. Remaining before charging real money:
 
-1. **Gate the detail server-side.** Today `/api/check` returns the full report
-   and the UI locks it behind a clearly labeled demo preview. For production,
-   split it into a free summary response (scores, metrics, checklist, issue
-   titles) and a detail endpoint that only returns evidence/fixes after payment
-   is verified. Store checks in a database (Vercel Postgres, Neon, Supabase…)
-   keyed by an unguessable report id.
+1. **Set `DATABASE_URL` in production** (free Neon/Supabase Postgres) so
+   accounts, history and PDF work on the deployed site.
 2. **Add payment.** Razorpay (India + international cards/UPI) or Stripe:
    create an order for the report, verify the payment signature/webhook on the
    server, then unlock the detail endpoint for that report. Put keys in
@@ -160,3 +151,56 @@ offer inside the report.
 ## License
 
 Proprietary — © Shiviteq. All rights reserved.
+
+## Own engine v2
+
+Bounded-concurrency (12) HEAD/range probes shared across mobile/desktop, cache-header + text-compression + DOM + inline-code + third-party-weight audits, modeled FCP/LCP, measureMs/probeCount in metrics. Limitations: no real browser rendering, so no true CLS/TBT/INP or field data; LCP/FCP are modeled from TTFB + render-blocking + LCP-image bytes. 100% efficiency/accuracy is impossible — network distance and server variance change TTFB run to run.
+
+
+## Accounts, history, PDF, advanced SEO (25 Dec 2026)
+
+Built and smoke-tested locally, **not deployed** — deploy only after approval
+plus `DATABASE_URL` set in Vercel. Verify any build with:
+
+```bash
+npm run build
+CHECKER_DATA_FILE=/tmp/checker-test.json npm run start -- -p 3100
+BASE_URL=http://127.0.0.1:3100 npm run test:smoke
+```
+
+The smoke test covers anonymous redaction, register/login/logout, saved
+history, cross-account report/PDF isolation (404), and PDF validity.
+Passwords are scrypt-hashed; session cookies are httpOnly and only token
+hashes are stored. Password reset by email is not built yet (needs an email
+sender) — add before promoting accounts widely.
+
+## reCAPTCHA, 2 free checks, Analytics, security (25 Dec 2026)
+
+- **2 free checks, then sign-up:** anonymous checks are capped at 2,
+  enforced on the server before the check runs (atomic claim in Postgres /
+  file store, keyed by a SHA-256 hash of IP + user-agent; raw IPs are never
+  stored), plus a signed httpOnly cookie so the same browser stays capped
+  if its IP changes. A failed check (bad URL, site down) refunds the slot.
+  The third anonymous check returns `401 { signupRequired: true }` and the
+  UI opens the free sign-up form. Logged-in users have no quota (only the
+  general 60-checks/hour anti-abuse rate limit). Without `DATABASE_URL`
+  in production the counter falls back to per-instance memory, so set
+  `DATABASE_URL` for durable enforcement. Note the IP+UA key means people
+  sharing one connection and browser type share the 2 checks.
+- **reCAPTCHA v2 checkbox** on the anonymous check form and the sign-up
+  form, verified server-side against Google. Keys are env-only
+  (`NEXT_PUBLIC_RECAPTCHA_SITE_KEY`, `RECAPTCHA_SECRET_KEY`); no secret in
+  code. Create the key pair and add the production domains before
+  deploying, or captcha stays off.
+- **Google Analytics 4** loads only when `NEXT_PUBLIC_GA_ID` is a valid
+  `G-...` ID, with `anonymize_ip`. A privacy note in the page footer
+  explains the quota hash, Analytics and reCAPTCHA.
+- **Security hardening:** CSP + HSTS + frame/nosniff/referrer/permissions
+  headers on every route; SSRF guards in the engine (public hosts only,
+  standard ports only, no URL credentials, DNS answers checked for
+  private ranges, redirects re-validated); lead endpoint origin +
+  rate-limit + input caps; constant-time login (dummy scrypt verify);
+  bounded rate-limiter memory; URL length cap on checks. Passwords are
+  scrypt-hashed, session tokens stored only as hashes, report/PDF access
+  is owner-only. Still to add before wide promotion: password-reset
+  email, and email verification if bot sign-ups appear despite captcha.

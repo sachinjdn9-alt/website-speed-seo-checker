@@ -347,3 +347,87 @@ footer.site a:hover { text-decoration: underline; }
 .heading-outline li { display: flex; gap: 8px; min-width: 0; overflow-wrap: break-word; }
 .strategy-toggle button { display: inline-flex; align-items: center; gap: 6px; }
 @media (min-width: 640px) { .resource-list .rurl { flex-basis: auto; order: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+
+/* Accounts, saved history, advanced SEO */
+.brand-actions { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.account-email {
+  display: none; align-items: center; gap: 6px; color: #e2e8f0; font-size: 13px;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+@media (min-width: 640px) { .account-email { display: inline-flex; } }
+.account-btn {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 8px 14px;
+  border-radius: 10px; border: 1px solid rgba(255,255,255,0.25); background: transparent;
+  color: #fff; font-size: 14px; font-weight: 600; white-space: nowrap;
+}
+.account-btn-lime { background: var(--lime-bright); border-color: var(--lime-bright); color: var(--on-lime); }
+.account-btn:hover { filter: brightness(1.1); }
+.auth-panel {
+  max-width: 460px; margin: 0 0 20px auto; background: rgba(255,255,255,0.07);
+  border: 1px solid rgba(255,255,255,0.14); border-radius: 16px; padding: 20px; color: #fff;
+  display: grid; gap: 8px;
+}
+.auth-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.auth-head h2 { margin: 0; font-size: 19px; }
+.auth-close { background: none; border: 0; color: #cbd5e1; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+.auth-sub { margin: 0 0 6px; color: #cbd5e1; font-size: 14px; line-height: 1.55; }
+.auth-panel label { font-size: 14px; font-weight: 500; color: #e2e8f0; margin-top: 6px; }
+.auth-panel input {
+  width: 100%; height: 50px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.18);
+  background: rgba(255,255,255,0.1); color: #fff; font-size: 16px; padding: 0 14px; outline: none;
+}
+.auth-panel input::placeholder { color: #94a3b8; }
+.auth-panel input:focus { border-color: #38bdf8; box-shadow: 0 0 0 3px rgba(56,189,248,0.35); }
+.auth-submit { height: 50px; margin-top: 10px; }
+.auth-cta-row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-top: 20px; }
+.auth-cta-row .btn-lime { width: auto; height: 50px; }
+.btn-download-ghost { background: rgba(255,255,255,0.12); color: #fff; }
+.btn-download:disabled { opacity: 0.55; cursor: not-allowed; }
+.seo-subhead { margin: 20px 0 0; font-size: 15px; }
+.keyword-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; }
+.keyword-list li {
+  display: flex; align-items: center; gap: 12px; background: var(--surface-2);
+  border-radius: 12px; padding: 10px 14px; min-width: 0;
+}
+.keyword-main { flex: 1 1 180px; min-width: 0; display: grid; gap: 2px; }
+.keyword-phrase { font-weight: 600; overflow-wrap: anywhere; }
+.keyword-bar {
+  flex: 0 1 160px; height: 8px; border-radius: 999px; background: var(--border);
+  overflow: hidden; display: none;
+}
+.keyword-bar > span { display: block; height: 100%; background: var(--lime-bright); border-radius: 999px; }
+@media (min-width: 640px) { .keyword-bar { display: block; } }
+.ranking-note {
+  display: flex; gap: 8px; align-items: flex-start; margin-top: 20px; font-size: 13px;
+  line-height: 1.55; color: var(--dim); background: var(--surface-2);
+  border: 1px dashed var(--border); border-radius: 12px; padding: 12px 14px;
+}
+.ranking-note svg { flex-shrink: 0; margin-top: 2px; }
+@media (max-width: 560px) {
+  /* Logo already links to shiviteq.co.in; keep header to logo + account. */
+  .brandbar a.site { display: none; }
+  .brandbar img { height: 30px; }
+}
+
+/* reCAPTCHA widget + free-checks note */
+.recaptcha-box {
+  margin: 14px 0 4px;
+  min-height: 78px;
+  display: flex;
+  justify-content: flex-start;
+  overflow-x: auto;
+}
+.auth-panel .recaptcha-box {
+  margin: 6px 0 12px;
+}
+.free-note {
+  margin: 10px 0 0;
+  font-size: 0.92rem;
+  color: var(--muted, #94a3b8);
+}
+@media (max-width: 420px) {
+  .recaptcha-box {
+    transform: scale(0.92);
+    transform-origin: left top;
+  }
+}
