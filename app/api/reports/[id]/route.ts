@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { currentUser, sameOrigin } from "@/lib/auth";
+import { redactForTier } from "@/lib/access";
+import { planForRequest } from "@/lib/payment-server";
 import { StoreNotConfiguredError, getStore } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -28,7 +30,10 @@ export async function GET(
         speedScore: report.speedScore,
         seoScore: report.seoScore,
         createdAt: report.createdAt,
-        result: report.result,
+result: redactForTier(
+          report.result,
+          (await planForRequest(request, user)).paid ? "pro" : "free",
+        ),
       },
     });
   } catch (error) {

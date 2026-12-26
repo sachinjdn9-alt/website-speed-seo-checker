@@ -219,3 +219,76 @@ sender) — add before promoting accounts widely.
 - Waterfall responsive fix: grid/flex tracks capped with `minmax(0, 1fr)` /
   `min-width: 0`, bars capped at 100%, long filenames truncate/wrap, and no
   horizontal scroll at 360/390/768 px (verified with headless screenshots).
+
+## Email OTP login + Pro ₹99/month + admin (26 Dec 2026)
+
+Sachin chose **Pro only: ₹99/month**, billed as a one-time Razorpay
+payment for 30 days. No Lifetime plan, no auto-renewal claim anywhere.
+
+Access model, enforced server-side in `/api/check`, reports and PDF:
+
+| Tier | Checks | Detail | History | PDF |
+| --- | --- | --- | --- | --- |
+| Anonymous | 2 free | Speed detail + SEO score | device only | no |
+| Free account | 10/day | + detailed SEO issues/checklist | latest 10 | no (Markdown yes) |
+| Pro ₹99/month | unlimited | + advanced SEO/keyword analysis | 50 | yes |
+
+- **Email OTP login** like the resume builder: 6 digit code, HMAC-hashed
+  storage, 10 min expiry, 5 attempts, 60s cooldown, 5 codes/hour/email
+  plus IP limits, generic responses, httpOnly 30-day session. Existing
+  password accounts keep working and are reused by OTP login with the
+  same email (`password_hash` is now nullable). Account panel shows
+  email, plan/expiry, claim payment, logout and delete account.
+- **Razorpay** with the same env names as the resume builder
+  (`NEXT_PUBLIC_RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`,
+  `ENTITLEMENT_SIGNING_SECRET`). Server creates the fixed ₹99 order,
+  verifies signature, fetches payment + order, and checks amount,
+  captured status, email, refund state and order notes
+  (`product: shiviteq-speed-seo-checker`), so a same-price resume
+  builder payment cannot unlock checker Pro. Entitlement is saved to
+  the account when logged in; guests get a signed cookie and can
+  restore/claim with email + payment ID. Cancel/fail never unlocks.
+  Without keys, pricing shows "Pro coming soon" and checkout is off.
+- **Admin** at `/admin`, seeded from `ADMIN_USERNAME` +
+  `ADMIN_PASSWORD_HASH` (resume builder values can be reused; this
+  database is separate, so first login here forces a password change).
+  Dashboard: users, Pro users, reports, payments/grants, search,
+  grant/extend/revoke Pro, audit log. No report content in admin.
+- **Legal**: `/terms`, `/privacy`, `/refund`, `/contact` with Pro
+  ₹99/month, 30 days, no auto-renewal. GA events: check_run,
+  login_otp_request, login_success, checkout_start, purchase_success,
+  pdf_download — plan/value only, never email, URL or payment ID.
+
+### Vercel env to add (Sachin, secrets never in chat)
+
+Copy from the resume builder project where noted, Production:
+
+1. `MAIL_HOST=smtp.hostinger.com`, `MAIL_PORT=465`,
+   `MAIL_USERNAME=support@shiviteq.co.in`,
+   `MAIL_PASSWORD` (Secret, same mailbox password),
+   `MAIL_FROM_ADDRESS=support@shiviteq.co.in`
+2. `AUTH_SECRET` (Secret, random 32+ chars; or reuse
+   `ENTITLEMENT_SIGNING_SECRET` by leaving it unset)
+3. `NEXT_PUBLIC_RAZORPAY_KEY_ID` (Config, same test key first),
+   `RAZORPAY_KEY_SECRET` (Secret),
+   `ENTITLEMENT_SIGNING_SECRET` (Secret, 32+ chars)
+4. `ADMIN_USERNAME=shiviteqadmin`, `ADMIN_PASSWORD_HASH` (Secret,
+   same hash as resume builder)
+
+`DATABASE_URL` and `NEXT_PUBLIC_GA_ID` are already set. Redeploy,
+then test: OTP login, free check (advanced locked), test-mode Pro
+purchase, PDF download, restore on another browser, admin login +
+password change. Switch Razorpay to live keys only after a successful
+test payment, unlock and restore.
+
+### Tests
+
+```bash
+npm run typecheck
+npm run test:payment      # payment/OTP/mailer/access unit tests
+npm run test:auth         # store + OTP service (file store)
+npm run build
+npm run test:integration  # mocked SMTP + Razorpay, full HTTP flow
+BASE_URL=http://127.0.0.1:3100 npm run test:smoke   # server running
+npm run test:mobile       # 360/390/428 overflow, server on :3219
+```

@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/auth";
+import { ACCESS } from "@/lib/access";
+import { planForRequest } from "@/lib/payment-server";
 import { StoreNotConfiguredError, getStore } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -10,7 +12,10 @@ export async function GET(request: Request) {
     if (!user) {
       return NextResponse.json({ error: "Log in to see saved reports." }, { status: 401 });
     }
-    const reports = await getStore().listReports(user.id);
+    const plan = await planForRequest(request, user);
+    const reports = await getStore().listReports(
+      user.id, plan.paid ? ACCESS.proHistory : ACCESS.freeHistory,
+    );
     return NextResponse.json({ reports });
   } catch (error) {
     if (error instanceof StoreNotConfiguredError) {

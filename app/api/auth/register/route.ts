@@ -8,7 +8,7 @@ import {
   genuineEmailProblem,
   normalizeEmail,
   passwordProblem,
-  publicUser,
+  publicUserWithPlan,
   rateLimited,
   sameOrigin,
 } from "@/lib/auth";
@@ -81,7 +81,7 @@ export async function POST(request: Request) {
       name,
       passwordHash: await hashPassword(body.password as string),
     });
-    const response = NextResponse.json({ user: publicUser(user) }, { status: 201 });
+    const response = NextResponse.json({ user: publicUserWithPlan(user, false, null) }, { status: 201 });
     response.headers.set("set-cookie", await createSessionCookie(user.id));
     return response;
   } catch (error) {

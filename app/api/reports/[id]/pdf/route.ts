@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/auth";
 import { buildReportPdf, reportPdfFilename } from "@/lib/pdf";
+import { planForRequest } from "@/lib/payment-server";
 import { StoreNotConfiguredError, getStore } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -15,6 +16,13 @@ export async function GET(
       return NextResponse.json(
         { error: "Log in to download the PDF report." },
         { status: 401 },
+      );
+    }
+const plan = await planForRequest(request, user);
+    if (!plan.paid) {
+      return NextResponse.json(
+        { error: "PDF export is a Pro feature (₹99/month). Upgrade to download PDF reports.", proRequired: true },
+        { status: 402 },
       );
     }
     const { id } = await params;

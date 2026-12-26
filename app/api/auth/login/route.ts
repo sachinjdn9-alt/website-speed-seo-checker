@@ -4,11 +4,12 @@ import {
   createSessionCookie,
   isValidEmail,
   normalizeEmail,
-  publicUser,
+  publicUserWithPlan,
   rateLimited,
   sameOrigin,
   verifyPassword,
 } from "@/lib/auth";
+import { planForRequest } from "@/lib/payment-server";
 import { StoreNotConfiguredError, getStore } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -56,7 +57,10 @@ export async function POST(request: Request) {
         { status: 401 },
       );
     }
-    const response = NextResponse.json({ user: publicUser(user) });
+    const plan = await planForRequest(request, user);
+    const response = NextResponse.json({
+      user: publicUserWithPlan(user, plan.paid, plan.expiresAt),
+    });
     response.headers.set("set-cookie", await createSessionCookie(user.id));
     return response;
   } catch (error) {

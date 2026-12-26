@@ -30,6 +30,7 @@ import {
   Zap,
 } from "lucide-react";
 import { formatBytes, type CheckResult, type Issue } from "@/lib/engine";
+import { trackEvent } from "@/lib/analytics";
 
 interface HistoryEntry {
   url: string;
@@ -42,6 +43,17 @@ interface AccountUser {
   id: string;
   email: string;
   name: string | null;
+  plan: "free" | "pro";
+  planExpiresAt: string | null;
+}
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => {
+      open: () => void;
+      on: (event: string, cb: (resp: unknown) => void) => void;
+    };
+  }
 }
 
 interface SavedReportSummary {
@@ -299,15 +311,33 @@ export default function Home() {
   const [result, setResult] = useState<CheckResult | null>(null);
   const [strategy, setStrategy] = useState<"mobile" | "desktop">("mobile");
   const [unlocked, setUnlocked] = useState(false);
-  const [email, setEmail] = useState("");
-  const [emailError, setEmailError] = useState("");
-  const [leadSaved, setLeadSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [account, setAccount] = useState<AccountUser | null>(null);
   const [accountsConfigured, setAccountsConfigured] = useState(true);
   const [authOpen, setAuthOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  const [authMode, setAuthMode] = useState<"otp" | "login" | "register">("otp");
+  const [otpStep, setOtpStep] = useState<"email" | "code">("email");
+  const [otpCode, setOtpCode] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
+  const [otpConfigured, setOtpConfigured] = useState(false);
+  const [paymentConfigured, setPaymentConfigured] = useState(false);
+  const [plan, setPlan] = useState<"free" | "pro">("free");
+  const [planExpiresAt, setPlanExpiresAt] = useState<string | null>(null);
+  const [checksRemainingToday, setChecksRemainingToday] = useState<number | null>(null);
+  const [advancedLocked, setAdvancedLocked] = useState(true);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [claimPaymentId, setClaimPaymentId] = useState("");
+  const [accountError, setAccountError] = useState("");
+  const [accountNotice, setAccountNotice] = useState("");
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [restoreMode, setRestoreMode] = useState(false);
+  const [payEmail, setPayEmail] = useState("");
+  const [restorePaymentId, setRestorePaymentId] = useState("");
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState("");
+  const [checkoutOk, setCheckoutOk] = useState("");
   const [authName, setAuthName] = useState("");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
@@ -350,11 +380,22 @@ export default function Home() {
         const data = (await res.json()) as {
           user?: AccountUser | null;
           accountsConfigured?: boolean;
+          otpConfigured?: boolean;
+          paymentConfigured?: boolean;
+          plan?: "free" | "pro";
+          planExpiresAt?: string | null;
           freeChecksRemaining?: number | null;
+          checksRemainingToday?: number | null;
         };
         setAccount(data.user ?? null);
         setFreeRemaining(data.freeChecksRemaining ?? null);
         setAccountsConfigured(data.accountsConfigured !== false);
+        setOtpConfigured(Boolean(data.otpConfigured));
+        setPaymentConfigured(Boolean(data.paymentConfigured));
+        setPlan(data.plan ?? data.user?.plan ?? "free");
+        setPlanExpiresAt(data.planExpiresAt ?? data.user?.planExpiresAt ?? null);
+        setChecksRemainingToday(data.checksRemainingToday ?? null);
+        if (!data.otpConfigured) setAuthMode("login");
         if (data.user) void loadSavedReports();
       } catch {
         /* ignore */
@@ -388,9 +429,13 @@ export default function Home() {
         result?: CheckResult;
         error?: string;
         detailLocked?: boolean;
+        advancedLocked?: boolean;
+        tier?: "anonymous" | "free" | "pro";
         reportId?: string | null;
         signupRequired?: boolean;
+        proRequired?: boolean;
         freeChecksRemaining?: number | null;
+        checksRemainingToday?: number | null;
       };
       // reCAPTCHA tokens are single-use: reset the widget either way.
       setCheckCaptchaToken("");
@@ -401,20 +446,28 @@ export default function Home() {
       if (!res.ok || !data.result) {
         if (data.signupRequired) {
           setFreeRemaining(0);
-          setAuthMode("register");
+          setAuthMode(otpConfigured ? "otp" : "register");
           setAuthError("");
           setAuthOpen(true);
           window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+        if (data.proRequired) {
+          setChecksRemainingToday(0);
+          openCheckout(false);
         }
         throw new Error(data.error ?? "The check failed. Please try again.");
       }
       setResult(data.result);
       setStrategy("mobile");
       setDetailLocked(data.detailLocked !== false);
+      setAdvancedLocked(data.advancedLocked !== false);
       setUnlocked(data.detailLocked === false);
+      if (typeof data.checksRemainingToday === "number") {
+        setChecksRemainingToday(data.checksRemainingToday);
+      }
+      trackEvent("check_run");
       setCurrentReportId(data.reportId ?? null);
       if (data.reportId) void loadSavedReports();
-      setLeadSaved(false);
       setHistory((prev) => {
         const next = [
           {
@@ -448,31 +501,24 @@ export default function Home() {
       inputRef.current?.focus();
       return;
     }
-    if (!account && RECAPTCHA_SITE_KEY && !checkCaptchaToken) {
+    if (!account && plan !== "pro" && RECAPTCHA_SITE_KEY && !checkCaptchaToken) {
       setUrlError("Please tick the reCAPTCHA box first, then run the check.");
       return;
     }
     void runCheck(value);
   }
 
-  async function submitLead(event: FormEvent) {
-    event.preventDefault();
-    if (!email.trim()) {
-      setEmailError("Enter your email so we can send the Pro report details.");
-      return;
-    }
-    try {
-      const res = await fetch("/api/lead", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), url: result?.finalUrl ?? url.trim() }),
-      });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error ?? "Could not save that email.");
-      setLeadSaved(true);
-      setEmailError("");
-    } catch (error) {
-      setEmailError(error instanceof Error ? error.message : "Could not save that email. Try again.");
+  function applyAccount(user: AccountUser) {
+    setAccount(user);
+    setPlan(user.plan);
+    setPlanExpiresAt(user.planExpiresAt);
+    setFreeRemaining(null);
+    setAuthOpen(false);
+    setOtpCode("");
+    setAuthPassword("");
+    void loadSavedReports();
+    if (result && (detailLocked || (advancedLocked && user.plan === "pro"))) {
+      void runCheck(result.finalUrl);
     }
   }
 
@@ -480,7 +526,40 @@ export default function Home() {
     event.preventDefault();
     setAuthBusy(true);
     setAuthError("");
+    setAuthNotice("");
     try {
+      if (authMode === "otp" && otpStep === "email") {
+        const res = await fetch("/api/auth/request-code", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            email: authEmail.trim(),
+            recaptchaToken: authCaptchaToken || undefined,
+          }),
+        });
+        const data = (await res.json()) as { message?: string; error?: string };
+        setAuthCaptchaToken("");
+        setCaptchaReset((n) => n + 1);
+        if (!res.ok) throw new Error(data.error ?? "Could not send the code.");
+        trackEvent("login_otp_request");
+        setOtpStep("code");
+        setAuthNotice(data.message ?? "Login code sent. It expires in 10 minutes.");
+        return;
+      }
+      if (authMode === "otp") {
+        const res = await fetch("/api/auth/verify-code", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email: authEmail.trim(), code: otpCode.trim() }),
+        });
+        const data = (await res.json()) as { user?: AccountUser; error?: string };
+        if (!res.ok || !data.user) {
+          throw new Error(data.error ?? "That code is not correct or has expired.");
+        }
+        trackEvent("login_success");
+        applyAccount(data.user);
+        return;
+      }
       const res = await fetch(`/api/auth/${authMode}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -498,14 +577,8 @@ export default function Home() {
       if (!res.ok || !data.user) {
         throw new Error(data.error ?? "Could not complete that. Please try again.");
       }
-      setAccount(data.user);
-      setFreeRemaining(null);
-      setAuthPassword("");
-      setAuthOpen(false);
-      void loadSavedReports();
-      // If a locked result is on screen, re-run it so the detailed report
-      // and saved history apply to it straight away.
-      if (result && detailLocked) void runCheck(result.finalUrl);
+      trackEvent("login_success");
+      applyAccount(data.user);
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Could not complete that. Try again.");
     } finally {
@@ -520,10 +593,195 @@ export default function Home() {
       /* ignore */
     }
     setAccount(null);
+    setAccountOpen(false);
     setSavedReports([]);
     setCurrentReportId(null);
     setDetailLocked(true);
+    setAdvancedLocked(true);
     setUnlocked(false);
+    setChecksRemainingToday(null);
+    // A paid guest cookie may still apply; refresh plan from server.
+    try {
+      const res = await fetch("/api/payment/status");
+      const data = (await res.json()) as { paid?: boolean; expiresAt?: string | null };
+      setPlan(data.paid ? "pro" : "free");
+      setPlanExpiresAt(data.expiresAt ?? null);
+    } catch {
+      setPlan("free");
+      setPlanExpiresAt(null);
+    }
+  }
+
+  function openCheckout(restore: boolean) {
+    setRestoreMode(restore);
+    setCheckoutError("");
+    setCheckoutOk("");
+    setPayEmail(account?.email ?? payEmail);
+    setCheckoutOpen(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function loadRazorpay(): Promise<boolean> {
+    if (window.Razorpay) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.onload = () => resolve(Boolean(window.Razorpay));
+      script.onerror = () => resolve(false);
+      document.head.appendChild(script);
+    });
+  }
+
+  async function startCheckout(event: FormEvent) {
+    event.preventDefault();
+    setCheckoutBusy(true);
+    setCheckoutError("");
+    setCheckoutOk("");
+    const email = (account?.email ?? payEmail).trim();
+    try {
+      if (restoreMode) {
+        if (!/^pay_[A-Za-z0-9]+$/.test(restorePaymentId.trim())) {
+          throw new Error("Enter your Razorpay payment ID. It starts with pay_.");
+        }
+        const res = await fetch("/api/payment/restore", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, paymentId: restorePaymentId.trim() }),
+        });
+        const data = (await res.json()) as { expiresAt?: string; error?: string };
+        if (!res.ok) throw new Error(data.error ?? "Could not restore Pro.");
+        setPlan("pro");
+        setPlanExpiresAt(data.expiresAt ?? null);
+        setCheckoutOk("Pro restored on this browser. Log in with the same email to save it to your account.");
+        if (result && advancedLocked) void runCheck(result.finalUrl);
+        return;
+      }
+      const res = await fetch("/api/payment/order", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const order = (await res.json()) as {
+        keyId?: string; orderId?: string; amount?: number; currency?: string;
+        name?: string; description?: string; error?: string;
+      };
+      if (!res.ok || !order.keyId || !order.orderId) {
+        throw new Error(order.error ?? "Payment could not be started.");
+      }
+      if (!(await loadRazorpay()) || !window.Razorpay) {
+        throw new Error("Payment window could not load. Check your connection and try again.");
+      }
+      trackEvent("checkout_start", { plan: "pro", value: 99, currency: "INR" });
+      const rzp = new window.Razorpay({
+        key: order.keyId,
+        order_id: order.orderId,
+        amount: order.amount,
+        currency: order.currency ?? "INR",
+        name: order.name ?? "Shiviteq Speed & SEO Checker",
+        description: order.description ?? "Pro plan, 30 days",
+        prefill: { email },
+        theme: { color: "#060d1a" },
+        handler: async (resp: {
+          razorpay_order_id: string;
+          razorpay_payment_id: string;
+          razorpay_signature: string;
+        }) => {
+          try {
+            const verifyRes = await fetch("/api/payment/verify", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                email,
+                orderId: resp.razorpay_order_id,
+                paymentId: resp.razorpay_payment_id,
+                signature: resp.razorpay_signature,
+              }),
+            });
+            const data = (await verifyRes.json()) as { expiresAt?: string; error?: string };
+            if (!verifyRes.ok) throw new Error(data.error ?? "Payment verification failed.");
+            trackEvent("purchase_success", { plan: "pro", value: 99, currency: "INR" });
+            setPlan("pro");
+            setPlanExpiresAt(data.expiresAt ?? null);
+            if (account) {
+              setAccount({ ...account, plan: "pro", planExpiresAt: data.expiresAt ?? null });
+            }
+            setCheckoutOk(
+              `Payment successful. Pro is active for 30 days. Save your payment ID for restore: ${resp.razorpay_payment_id}`,
+            );
+            if (result && advancedLocked) void runCheck(result.finalUrl);
+          } catch (e) {
+            setCheckoutError(
+              e instanceof Error ? e.message : "Payment verification failed. Use Restore access with your payment ID.",
+            );
+          } finally {
+            setCheckoutBusy(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setCheckoutBusy(false);
+            setCheckoutError("Payment cancelled. No plan was unlocked and no money should be deducted.");
+          },
+        },
+      });
+      rzp.on("payment.failed", () => {
+        setCheckoutBusy(false);
+        setCheckoutError("Payment failed. No plan was unlocked. Please try again or use another payment method.");
+      });
+      rzp.open();
+    } catch (error) {
+      setCheckoutError(error instanceof Error ? error.message : "Payment could not be started.");
+      setCheckoutBusy(false);
+    }
+  }
+
+  async function claimPayment(event: FormEvent) {
+    event.preventDefault();
+    setAccountError("");
+    setAccountNotice("");
+    if (!/^pay_[A-Za-z0-9]+$/.test(claimPaymentId.trim())) {
+      setAccountError("Enter your Razorpay payment ID. It starts with pay_.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/payment/claim", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ paymentId: claimPaymentId.trim() }),
+      });
+      const data = (await res.json()) as {
+        message?: string; expiresAt?: string; error?: string;
+      };
+      if (!res.ok) throw new Error(data.error ?? "Could not claim that payment.");
+      setPlan("pro");
+      setPlanExpiresAt(data.expiresAt ?? null);
+      if (account) {
+        setAccount({ ...account, plan: "pro", planExpiresAt: data.expiresAt ?? null });
+      }
+      setClaimPaymentId("");
+      setAccountNotice(data.message ?? "Pro is now saved to your account.");
+      if (result && advancedLocked) void runCheck(result.finalUrl);
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : "Could not claim that payment.");
+    }
+  }
+
+  async function deleteAccount(event: FormEvent) {
+    event.preventDefault();
+    setAccountError("");
+    try {
+      const res = await fetch("/api/auth/account", {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: deleteConfirm.trim() }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error ?? "Account could not be deleted.");
+      setDeleteConfirm("");
+      await logout();
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : "Account could not be deleted.");
+    }
   }
 
   async function openSavedReport(id: string) {
@@ -539,6 +797,7 @@ export default function Home() {
       setResult(data.report.result);
       setStrategy("mobile");
       setDetailLocked(false);
+      setAdvancedLocked(!data.report.result.advancedSeo);
       setUnlocked(true);
       setCurrentReportId(data.report.id);
       setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
@@ -559,7 +818,12 @@ export default function Home() {
   }
 
   function downloadPdf(reportId: string | null) {
+    if (plan !== "pro") {
+      openCheckout(false);
+      return;
+    }
     if (!reportId) return;
+    trackEvent("pdf_download", { plan: "pro" });
     const a = document.createElement("a");
     a.href = `/api/reports/${reportId}/pdf`;
     a.download = "";
@@ -610,22 +874,29 @@ export default function Home() {
             <a className="site" href="https://shiviteq.co.in" target="_blank" rel="noreferrer">
               shiviteq.co.in <ArrowRight size={16} aria-hidden />
             </a>
+            {plan === "pro" && (
+              <span className="plan-badge" title={planExpiresAt ? `Pro until ${new Date(planExpiresAt).toLocaleDateString()}` : "Pro"}>
+                <Crown size={14} aria-hidden /> Pro
+              </span>
+            )}
             {account ? (
-              <>
-                <span className="account-email" title={account.email}>
-                  <User size={15} aria-hidden /> {account.name || account.email}
-                </span>
-                <button type="button" className="account-btn" onClick={() => void logout()}>
-                  <LogOut size={15} aria-hidden /> Log out
-                </button>
-              </>
+              <button
+                type="button"
+                className="account-btn"
+                aria-expanded={accountOpen}
+                onClick={() => setAccountOpen((open) => !open)}
+              >
+                <User size={15} aria-hidden /> Account
+              </button>
             ) : (
               <button
                 type="button"
                 className="account-btn account-btn-lime"
                 onClick={() => {
-                  setAuthMode("login");
+                  setAuthMode(otpConfigured ? "otp" : "login");
+                  setOtpStep("email");
                   setAuthError("");
+                  setAuthNotice("");
                   setAuthOpen((open) => !open);
                 }}
                 aria-expanded={authOpen}
@@ -635,22 +906,164 @@ export default function Home() {
             )}
           </div>
         </div>
+        {checkoutOpen && (
+          <div className="wrap">
+            <form className="auth-panel" onSubmit={(e) => void startCheckout(e)} noValidate>
+              <div className="auth-head">
+                <h2>{restoreMode ? "Restore Pro access" : "Upgrade to Pro — ₹99/month"}</h2>
+                <button
+                  type="button" className="auth-close" aria-label="Close payment form"
+                  onClick={() => setCheckoutOpen(false)}
+                >
+                  <X size={18} aria-hidden />
+                </button>
+              </div>
+              <p className="auth-sub">
+                {restoreMode
+                  ? "Enter the email used at payment and your Razorpay payment ID. We verify it with Razorpay and restore Pro on this browser."
+                  : "Unlimited checks, full advanced SEO and keyword analysis, history of 50 reports and PDF export for 30 days. One-time payment, no auto-renewal."}
+              </p>
+              {!paymentConfigured && (
+                <p className="form-error" role="alert">
+                  <AlertTriangle size={16} aria-hidden /> Payment is coming soon. Pro is not connected yet.
+                </p>
+              )}
+              <label htmlFor="pay-email">Email for Pro access</label>
+              <input
+                id="pay-email" type="email" autoComplete="email"
+                placeholder="you@company.com"
+                value={account?.email ?? payEmail}
+                disabled={Boolean(account)}
+                onChange={(e) => setPayEmail(e.target.value)}
+              />
+              {restoreMode && (
+                <>
+                  <label htmlFor="restore-payment-id">Razorpay payment ID</label>
+                  <input
+                    id="restore-payment-id" type="text" placeholder="pay_..."
+                    value={restorePaymentId}
+                    onChange={(e) => setRestorePaymentId(e.target.value)}
+                  />
+                </>
+              )}
+              {checkoutError && (
+                <p className="form-error" role="alert">
+                  <AlertTriangle size={16} aria-hidden /> {checkoutError}
+                </p>
+              )}
+              {checkoutOk && (
+                <p className="auth-notice" role="status">
+                  <Check size={16} aria-hidden /> {checkoutOk}
+                </p>
+              )}
+              <button
+                type="submit" className="btn-lime auth-submit"
+                disabled={checkoutBusy || !paymentConfigured}
+              >
+                {checkoutBusy ? (
+                  <><Loader2 size={18} className="spin" aria-hidden /> Please wait…</>
+                ) : restoreMode ? "Restore Pro" : "Pay ₹99 with Razorpay"}
+              </button>
+              <button
+                type="button" className="link-btn"
+                onClick={() => { setRestoreMode(!restoreMode); setCheckoutError(""); setCheckoutOk(""); }}
+              >
+                {restoreMode ? "Buy Pro instead" : "Already paid? Restore access"}
+              </button>
+              <p className="auth-sub">
+                Secure payment by Razorpay (UPI, cards, netbanking). By paying you agree to our{" "}
+                <a href="/terms">Terms</a> and <a href="/refund">Refund Policy</a>.
+              </p>
+            </form>
+          </div>
+        )}
+        {accountOpen && account && (
+          <div className="wrap">
+            <div className="auth-panel">
+              <div className="auth-head">
+                <h2>Your account</h2>
+                <button
+                  type="button" className="auth-close" aria-label="Close account panel"
+                  onClick={() => setAccountOpen(false)}
+                >
+                  <X size={18} aria-hidden />
+                </button>
+              </div>
+              <p className="auth-sub">
+                Logged in as {account.email}.{" "}
+                {plan === "pro"
+                  ? `Pro active${planExpiresAt ? ` until ${new Date(planExpiresAt).toLocaleDateString()}` : ""}. Unlimited checks, advanced SEO, 50 history, PDF export.`
+                  : `Free plan. Detailed SEO, 10 checks a day${checksRemainingToday !== null ? ` (${checksRemainingToday} left today)` : ""}, latest 10 history.`}
+              </p>
+              {plan !== "pro" && (
+                <button type="button" className="btn-lime auth-submit" onClick={() => openCheckout(false)}>
+                  <Crown size={18} aria-hidden /> Upgrade to Pro — ₹99/month
+                </button>
+              )}
+              <form onSubmit={(e) => void claimPayment(e)} noValidate>
+                <label htmlFor="claim-payment-id">
+                  Paid as a guest with this email? Claim it with your payment ID
+                </label>
+                <input
+                  id="claim-payment-id" type="text" placeholder="pay_..."
+                  value={claimPaymentId}
+                  onChange={(e) => setClaimPaymentId(e.target.value)}
+                />
+                <button type="submit" className="btn-lime auth-submit">
+                  Claim payment
+                </button>
+              </form>
+              {accountError && (
+                <p className="form-error" role="alert">
+                  <AlertTriangle size={16} aria-hidden /> {accountError}
+                </p>
+              )}
+              {accountNotice && (
+                <p className="auth-notice" role="status">
+                  <Check size={16} aria-hidden /> {accountNotice}
+                </p>
+              )}
+              <button type="button" className="account-btn" onClick={() => void logout()}>
+                <LogOut size={15} aria-hidden /> Log out
+              </button>
+              <form onSubmit={(e) => void deleteAccount(e)} noValidate>
+                <label htmlFor="delete-confirm">
+                  Delete account and saved reports: type DELETE
+                </label>
+                <input
+                  id="delete-confirm" type="text" placeholder="DELETE"
+                  value={deleteConfirm}
+                  onChange={(e) => setDeleteConfirm(e.target.value)}
+                />
+                <button type="submit" className="link-btn">
+                  Delete my account
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
         {authOpen && !account && (
           <div className="wrap">
             <form className="auth-panel" onSubmit={(e) => void submitAuth(e)} noValidate>
               <div className="auth-head">
-                <h2>{authMode === "register" ? "Create your free account" : "Welcome back"}</h2>
+                <h2>
+                  {authMode === "register"
+                    ? "Create your free account"
+                    : authMode === "otp"
+                      ? "Log in with email code"
+                      : "Welcome back"}
+                </h2>
                 <button
-                  type="button"
-                  className="auth-close"
-                  aria-label="Close account form"
+                  type="button" className="auth-close" aria-label="Close account form"
                   onClick={() => setAuthOpen(false)}
                 >
                   <X size={18} aria-hidden />
                 </button>
               </div>
               <p className="auth-sub">
-                Speed detail is free. A free account with a genuine email unlocks detailed SEO, saved check history and PDF export. Temporary email addresses are not allowed.
+                {authMode === "otp"
+                  ? "No password needed. We email a 6 digit code. A free account unlocks detailed SEO, 10 checks a day and saved history. Temporary email addresses are not allowed."
+                  : "Speed detail is free. A free account with a genuine email unlocks detailed SEO, saved check history and more checks. Temporary email addresses are not allowed."}
               </p>
               {!accountsConfigured && (
                 <p className="form-error" role="alert">
@@ -662,68 +1075,91 @@ export default function Home() {
                 <>
                   <label htmlFor="auth-name">Name (optional)</label>
                   <input
-                    id="auth-name"
-                    type="text"
-                    autoComplete="name"
-                    placeholder="Your name"
-                    value={authName}
+                    id="auth-name" type="text" autoComplete="name"
+                    placeholder="Your name" value={authName}
                     onChange={(e) => setAuthName(e.target.value)}
                   />
                 </>
               )}
               <label htmlFor="auth-email">Email</label>
               <input
-                id="auth-email"
-                type="email"
-                autoComplete="email"
-                placeholder="you@company.com"
-                value={authEmail}
+                id="auth-email" type="email" autoComplete="email"
+                placeholder="you@company.com" value={authEmail}
+                disabled={authMode === "otp" && otpStep === "code"}
                 onChange={(e) => setAuthEmail(e.target.value)}
                 aria-invalid={authError ? true : undefined}
               />
-              <label htmlFor="auth-password">Password</label>
-              <input
-                id="auth-password"
-                type="password"
-                autoComplete={authMode === "register" ? "new-password" : "current-password"}
-                placeholder={authMode === "register" ? "At least 8 characters" : "Your password"}
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                aria-invalid={authError ? true : undefined}
-              />
+              {authMode === "otp" && otpStep === "code" && (
+                <>
+                  <label htmlFor="auth-code">6 digit login code</label>
+                  <input
+                    id="auth-code" type="text" inputMode="numeric"
+                    autoComplete="one-time-code" placeholder="123456"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  />
+                </>
+              )}
+              {authMode !== "otp" && (
+                <>
+                  <label htmlFor="auth-password">Password</label>
+                  <input
+                    id="auth-password" type="password"
+                    autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                    placeholder={authMode === "register" ? "At least 8 characters" : "Your password"}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    aria-invalid={authError ? true : undefined}
+                  />
+                </>
+              )}
+              {authNotice && (
+                <p className="auth-notice" role="status">
+                  <Mail size={16} aria-hidden /> {authNotice}
+                </p>
+              )}
               {authError && (
                 <p className="form-error" role="alert">
                   <AlertTriangle size={16} aria-hidden /> {authError}
                 </p>
               )}
-              {authMode === "register" && (
-                <RecaptchaWidget
-                  key={`auth-${captchaReset}`}
-                  onToken={setAuthCaptchaToken}
-                />
+              {(authMode === "register" || (authMode === "otp" && otpStep === "email")) && (
+                <RecaptchaWidget key={`auth-${captchaReset}`} onToken={setAuthCaptchaToken} />
               )}
               <button type="submit" className="btn-lime auth-submit" disabled={authBusy}>
                 {authBusy ? (
-                  <>
-                    <Loader2 size={18} className="spin" aria-hidden /> Please wait…
-                  </>
-                ) : authMode === "register" ? (
-                  "Create free account"
-                ) : (
-                  "Log in"
-                )}
+                  <><Loader2 size={18} className="spin" aria-hidden /> Please wait…</>
+                ) : authMode === "register" ? "Create free account"
+                : authMode === "otp"
+                  ? otpStep === "email" ? "Send login code" : "Log in"
+                  : "Log in"}
               </button>
+              {authMode === "otp" && otpStep === "code" && (
+                <button
+                  type="button" className="link-btn"
+                  onClick={() => { setOtpStep("email"); setOtpCode(""); setAuthNotice(""); }}
+                >
+                  Use a different email or resend code
+                </button>
+              )}
+              {otpConfigured && authMode !== "otp" && (
+                <button
+                  type="button" className="link-btn"
+                  onClick={() => { setAuthMode("otp"); setOtpStep("email"); setAuthError(""); }}
+                >
+                  Log in with email code instead
+                </button>
+              )}
               <button
-                type="button"
-                className="link-btn"
+                type="button" className="link-btn"
                 onClick={() => {
                   setAuthMode(authMode === "register" ? "login" : "register");
                   setAuthError("");
                 }}
               >
                 {authMode === "register"
-                  ? "Already have an account? Log in"
-                  : "New here? Create a free account"}
+                  ? "Already have an account? Log in with password"
+                  : "New here? Create a free account with password"}
               </button>
             </form>
           </div>
@@ -737,7 +1173,7 @@ export default function Home() {
           </p>
           <h1>How fast is your website — and can Google find it?</h1>
           <p className="sub">
-            Enter any URL for free speed detail and an SEO score, measured live from the real page. Create a free account to see detailed SEO findings and fixes.
+            Enter any URL for free speed detail and an SEO score, measured live from the real page. Free account for detailed SEO. Pro ₹99/month for unlimited checks, advanced SEO and PDF reports.
           </p>
           <form className="check-form" onSubmit={onSubmit} noValidate>
             <label htmlFor="site-url">Website URL</label>
@@ -770,7 +1206,7 @@ export default function Home() {
                 )}
               </button>
             </div>
-            {!account && (
+            {!account && plan !== "pro" && (
               <RecaptchaWidget
                 key={`check-${captchaReset}`}
                 onToken={setCheckCaptchaToken}
@@ -779,8 +1215,8 @@ export default function Home() {
             {!account && freeRemaining !== null && (
               <p className="free-note" role="status">
                 {freeRemaining > 0
-                  ? `${freeRemaining} free check${freeRemaining === 1 ? "" : "s"} left without an account. After that, a free account keeps checking unlimited.`
-                  : "Your free checks are used. Create a free account to keep checking unlimited, with detailed SEO, history and PDF."}
+                  ? `${freeRemaining} free check${freeRemaining === 1 ? "" : "s"} left without an account. After that, a free account gives 10 checks a day with detailed SEO.`
+                  : "Your free checks are used. Create a free account for detailed SEO and 10 checks a day, or go Pro for unlimited checks."}
               </p>
             )}
             {urlError && (
@@ -805,7 +1241,7 @@ export default function Home() {
               <Check size={16} className="ok" aria-hidden /> Measured live from your real page
             </span>
             <span>
-              <Check size={16} className="ok" aria-hidden /> Detailed SEO, history + PDF with a free account
+              <Check size={16} className="ok" aria-hidden /> Detailed SEO with a free account · Pro ₹99/month
             </span>
             <button
               type="button"
@@ -993,7 +1429,7 @@ export default function Home() {
                           type="button"
                           className="btn-lime seo-locked-cta"
                           onClick={() => {
-                            setAuthMode("register");
+                            setAuthMode(otpConfigured ? "otp" : "register");
                             setAuthError("");
                             setAuthOpen(true);
                             window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1049,7 +1485,27 @@ export default function Home() {
                         ))}
                       </ul>
                     </section>
-                    {result.advancedSeo && <AdvancedSeoSection result={result} />}
+                    {result.advancedSeo ? (
+                      <AdvancedSeoSection result={result} />
+                    ) : (
+                      <section aria-label="Advanced SEO locked" className="card" style={{ marginTop: 24 }}>
+                        <h3 className="section">
+                          <Crown size={20} style={{ color: "var(--accent)" }} aria-hidden /> Advanced SEO is Pro
+                        </h3>
+                        <p className="muted small" style={{ lineHeight: 1.6, marginTop: 10 }}>
+                          <Lock size={14} aria-hidden /> Keyword strength, content and link
+                          analysis, schema and structure detail, unlimited checks, history of
+                          50 reports and PDF export unlock with Pro at ₹99/month for 30 days.
+                          One-time payment, no auto-renewal.
+                        </p>
+                        <button
+                          type="button" className="btn-lime seo-locked-cta"
+                          onClick={() => openCheckout(false)}
+                        >
+                          <Crown size={18} aria-hidden /> Upgrade to Pro — ₹99/month
+                        </button>
+                      </section>
+                    )}
                   </>
                 )}
 
@@ -1061,7 +1517,7 @@ export default function Home() {
                       </h3>
                       <p className="pro-sub">
                         {detailLocked
-                          ? `Exact speed evidence and step-by-step speed fixes for ${hostOf(result.finalUrl)} are free below. Detailed SEO, saved history and PDF export unlock with a genuine free account.`
+                          ? `Exact speed evidence and step-by-step speed fixes for ${hostOf(result.finalUrl)} are free below. Detailed SEO and saved history unlock with a genuine free account. Advanced SEO and PDF are Pro.`
                           : `Exactly what is impacting ${hostOf(result.finalUrl)}, with step-by-step fixes in priority order.${currentReportId ? " Saved to your account history." : ""}`}
                       </p>
                     </div>
@@ -1072,9 +1528,9 @@ export default function Home() {
                           className="btn-download"
                           onClick={() => downloadPdf(currentReportId)}
                           disabled={!currentReportId}
-                          title={currentReportId ? "Download this report as PDF" : "Run a check while logged in to save and export PDF"}
+                          title={plan !== "pro" ? "PDF export is a Pro feature" : currentReportId ? "Download this report as PDF" : "Run a check while logged in to save and export PDF"}
                         >
-                          <FileDown size={16} aria-hidden /> Download PDF
+                          <FileDown size={16} aria-hidden /> {plan === "pro" ? "Download PDF" : "PDF with Pro"}
                         </button>
                         <button type="button" className="btn-download btn-download-ghost" onClick={downloadReport}>
                           <Download size={16} aria-hidden /> Markdown
@@ -1091,7 +1547,7 @@ export default function Home() {
                           "Detailed SEO issues, checklist and keyword strength",
                           "SEO evidence: missing tags, headings, links and real values",
                           "Step-by-step SEO fix instructions",
-                          "Saved history + PDF export with your account",
+                          "Saved history with your account, PDF export with Pro",
                         ].map((line) => (
                           <li key={line}>
                             <Sparkles size={16} style={{ color: "var(--lime-bright)", flexShrink: 0, marginTop: 2 }} aria-hidden />
@@ -1104,7 +1560,7 @@ export default function Home() {
                           type="button"
                           className="btn-lime"
                           onClick={() => {
-                            setAuthMode("register");
+                            setAuthMode(otpConfigured ? "otp" : "register");
                             setAuthError("");
                             setAuthOpen(true);
                             window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1116,7 +1572,7 @@ export default function Home() {
                           type="button"
                           className="link-btn"
                           onClick={() => {
-                            setAuthMode("login");
+                            setAuthMode(otpConfigured ? "otp" : "login");
                             setAuthError("");
                             setAuthOpen(true);
                             window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1125,38 +1581,20 @@ export default function Home() {
                           Already have an account? Log in
                         </button>
                       </div>
-                      {leadSaved ? (
-                        <p className="saved-note" role="status">
-                          <Check size={16} style={{ color: "var(--lime-bright)" }} aria-hidden />
-                          Saved — Shiviteq will email you when Pro plans launch.
-                        </p>
-                      ) : (
-                        <form className="lead-form" onSubmit={(e) => void submitLead(e)} noValidate>
-                          <label htmlFor="lead-email">Want Pro plans (multi-page audits, monitoring) when they launch? Leave your email</label>
-                          <div className="lead-row">
-                            <div className="input-shell">
-                              <Mail size={20} aria-hidden />
-                              <input
-                                id="lead-email"
-                                type="email"
-                                autoComplete="email"
-                                placeholder="you@company.com"
-                                value={email}
-                                onChange={(e) => setEmail(e.target.value)}
-                                aria-invalid={emailError ? true : undefined}
-                              />
-                            </div>
-                            <button type="submit" className="btn-lime">
-                              <Crown size={18} aria-hidden /> Notify me
-                            </button>
-                          </div>
-                          {emailError && (
-                            <p className="form-error" role="alert">
-                              {emailError}
-                            </p>
-                          )}
-                        </form>
-                      )}
+                      <div className="auth-cta-row">
+                        <button
+                          type="button" className="btn-lime"
+                          onClick={() => openCheckout(false)}
+                        >
+                          <Crown size={18} aria-hidden /> Go Pro — ₹99/month
+                        </button>
+                        <button
+                          type="button" className="link-btn"
+                          onClick={() => openCheckout(true)}
+                        >
+                          Already paid? Restore Pro
+                        </button>
+                      </div>
                     </>
                   )}
                 </section>
@@ -1177,7 +1615,7 @@ export default function Home() {
                   {
                     icon: <Wrench size={24} className="accent-icon" aria-hidden />,
                     title: "Step-by-step fixes",
-                    body: "Create a free account with a genuine email for detailed SEO findings and fixes, saved history and PDF export.",
+                    body: "Create a free account with a genuine email for detailed SEO findings and fixes and saved history. Pro adds advanced SEO and PDF.",
                   },
                 ].map((card) => (
                   <div className="card" key={card.title}>
@@ -1190,27 +1628,30 @@ export default function Home() {
             )}
           </div>
 
-          <section aria-label="Free check and free account" className="plans">
-            <h2>Free check. Free account for the answers.</h2>
-            <div className="plan-grid">
+          <section aria-label="Pricing" className="plans" id="pricing">
+            <h2>Free to check. Pro for the full answers.</h2>
+            <div className="plan-grid plan-grid-3">
               <div className="card plan-free">
                 <h3>Free</h3>
+                <p className="plan-price">₹0</p>
                 <p className="muted small" style={{ margin: "4px 0 0" }}>
                   For a quick health check in seconds.
                 </p>
                 <ul>
-                  {["Full speed detail + exact speed fixes", "SEO score", "Server response, page weight, requests and waterfall", "Speed issue list ranked by impact"].map(
-                    (line) => (
-                      <li key={line}>
-                        <Check size={16} style={{ color: "var(--good)", flexShrink: 0, marginTop: 2 }} aria-hidden />
-                        {line}
-                      </li>
-                    ),
-                  )}
+                  {[
+                    "2 checks without an account",
+                    "Full speed detail + exact speed fixes",
+                    "SEO score",
+                    "Server response, page weight, requests and waterfall",
+                  ].map((line) => (
+                    <li key={line}>
+                      <Check size={16} style={{ color: "var(--good)", flexShrink: 0, marginTop: 2 }} aria-hidden />
+                      {line}
+                    </li>
+                  ))}
                 </ul>
                 <button
-                  type="button"
-                  className="plan-cta plan-cta-ghost"
+                  type="button" className="plan-cta plan-cta-ghost"
                   onClick={() => {
                     window.scrollTo({ top: 0, behavior: "smooth" });
                     setTimeout(() => inputRef.current?.focus(), 350);
@@ -1219,21 +1660,61 @@ export default function Home() {
                   Run a free check
                 </button>
               </div>
-              <div className="plan-pro">
+              <div className="card plan-free">
                 <h3>
-                  <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Free account — detailed SEO
+                  <User size={20} style={{ color: "var(--accent)" }} aria-hidden /> Free account
                 </h3>
-                <p className="small" style={{ color: "#cbd5e1", margin: "4px 0 0" }}>
-                  For owners who want the fix, not just the score.
+                <p className="plan-price">₹0</p>
+                <p className="muted small" style={{ margin: "4px 0 0" }}>
+                  Email code login, no password needed.
                 </p>
                 <ul>
                   {[
                     "Everything in Free",
-                    "Detailed SEO checklist + keyword strength",
-                    "SEO evidence and step-by-step SEO fixes",
-                    "Heaviest-resources breakdown",
-                    "Prioritised action plan + PDF export",
-                    "Saved check history in your account",
+                    "Detailed SEO checklist, issues and fixes",
+                    "10 checks a day",
+                    "Latest 10 saved reports",
+                    "Markdown report download",
+                  ].map((line) => (
+                    <li key={line}>
+                      <Check size={16} style={{ color: "var(--good)", flexShrink: 0, marginTop: 2 }} aria-hidden />
+                      {line}
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  type="button" className="plan-cta plan-cta-ghost"
+                  onClick={() => {
+                    if (!account) {
+                      setAuthMode(otpConfigured ? "otp" : "register");
+                      setAuthError("");
+                      setAuthOpen(true);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    } else {
+                      setAccountOpen(true);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }
+                  }}
+                >
+                  {account ? "My account" : "Create free account"}
+                </button>
+              </div>
+              <div className="plan-pro">
+                <h3>
+                  <Crown size={20} style={{ color: "var(--lime-bright)" }} aria-hidden /> Pro
+                </h3>
+                <p className="plan-price">₹99<span>/month</span></p>
+                <p className="small" style={{ color: "#cbd5e1", margin: "4px 0 0" }}>
+                  30 days, one-time payment. No auto-renewal.
+                </p>
+                <ul>
+                  {[
+                    "Unlimited checks",
+                    "Full advanced SEO + keyword strength",
+                    "Content, link, schema and structure analysis",
+                    "Saved history of 50 reports",
+                    "PDF report export",
+                    "Priority fix action plan",
                   ].map((line) => (
                     <li key={line}>
                       <Check size={16} style={{ color: "var(--lime-bright)", flexShrink: 0, marginTop: 2 }} aria-hidden />
@@ -1242,23 +1723,19 @@ export default function Home() {
                   ))}
                 </ul>
                 <button
-                  type="button"
-                  className="plan-cta plan-cta-lime"
-                  onClick={() => {
-                    if (!account) {
-                      setAuthMode("register");
-                      setAuthError("");
-                      setAuthOpen(true);
-                      window.scrollTo({ top: 0, behavior: "smooth" });
-                    } else if (result) {
-                      document.getElementById("pro-report")?.scrollIntoView({ behavior: "smooth" });
-                    } else {
-                      window.scrollTo({ top: 0, behavior: "smooth" });
-                      setTimeout(() => inputRef.current?.focus(), 350);
-                    }
-                  }}
+                  type="button" className="plan-cta plan-cta-lime"
+                  disabled={plan === "pro"}
+                  onClick={() => openCheckout(false)}
                 >
-                  {account ? "See my detailed report" : "Create free account"}
+                  {plan === "pro"
+                    ? `Pro active${planExpiresAt ? ` until ${new Date(planExpiresAt).toLocaleDateString()}` : ""}`
+                    : paymentConfigured ? "Upgrade to Pro — ₹99" : "Pro coming soon"}
+                </button>
+                <button
+                  type="button" className="link-btn"
+                  onClick={() => openCheckout(true)}
+                >
+                  Already paid? Restore Pro
                 </button>
               </div>
             </div>
@@ -1352,8 +1829,13 @@ export default function Home() {
               get 2 free checks; to enforce that limit we store a one-way hash of your IP
               address and browser type, never the raw address. This site may use Google
               Analytics (with IP anonymisation) to understand visits, and Google reCAPTCHA
-              to block bots. Account passwords are stored only as strong one-way hashes,
-              and your saved reports are visible only to your account.
+              to block bots. Login codes and passwords are stored only as strong one-way
+              hashes, payments are processed by Razorpay, and your saved reports are
+              visible only to your account.
+            </p>
+            <p>
+              <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> ·{" "}
+              <a href="/refund">Refund</a> · <a href="/contact">Contact</a>
             </p>
             <p>
               Built by{" "}
@@ -1507,7 +1989,7 @@ function DetailedReport({ result, device, includeSeo }: { result: CheckResult; d
       <p className="small" style={{ color: "#94a3b8", marginTop: 20 }}>
         {includeSeo
           ? "This detailed report is saved in your account history — download the PDF above to share it. "
-          : "Speed detail above is free. Detailed SEO, saved history and PDF export unlock with a genuine free account. "}
+          : "Speed detail above is free. Detailed SEO and saved history unlock with a genuine free account. Advanced SEO and PDF are Pro. "}
         Want Shiviteq to fix these issues for you? Visit{" "}
         <a href="https://shiviteq.co.in" target="_blank" rel="noreferrer" style={{ color: "#7dd3fc", fontWeight: 500 }}>
           shiviteq.co.in

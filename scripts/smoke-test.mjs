@@ -6,7 +6,7 @@
 //
 // Verifies: anonymous speed detail free + detailed SEO redaction, 2-free-checks quota then
 // sign-up required, register/login/logout, saved history, owner-only
-// report + PDF access, advanced SEO fields. Run WITHOUT reCAPTCHA env
+// report access, free detailed SEO with advanced SEO/PDF Pro-only. Run WITHOUT reCAPTCHA env
 // keys (captcha would correctly block these token-less requests).
 // Each jar sends a unique user-agent so the IP+UA quota key is isolated
 // per run and per visitor.
@@ -149,10 +149,10 @@ let reportId = null;
       (data2.result?.issues ?? []).length === 0,
   );
   check(
-    "logged-in detailed SEO present with honest ranking",
-    Boolean(data2.result?.advancedSeo) &&
-      data2.result.advancedSeo.ranking.status === "unavailable" &&
-      Array.isArray(data2.result.advancedSeo.keywords) &&
+    "free account detailed SEO present, advanced SEO is Pro-only",
+    data2.tier === "free" &&
+      data2.advancedLocked === true &&
+      data2.result?.advancedSeo === null &&
       data2.result.seoChecks.length > 0,
   );
   const disposable = await jar().fetch("/api/auth/register", {
@@ -173,14 +173,11 @@ let reportId = null;
   check("owner can open saved report", one.ok);
 
   const pdfRes = await userA.fetch(`/api/reports/${reportId}/pdf`);
-  const pdf = Buffer.from(await pdfRes.arrayBuffer());
+  const pdfData = await pdfRes.json().catch(() => ({}));
   check(
-    "owner PDF downloads and is a real PDF",
-    pdfRes.ok &&
-      (pdfRes.headers.get("content-type") ?? "").includes("application/pdf") &&
-      pdf.subarray(0, 5).toString() === "%PDF-" &&
-      pdf.length > 2000,
-    `status=${pdfRes.status} bytes=${pdf.length}`,
+    "free account PDF is Pro-only (402)",
+    pdfRes.status === 402 && pdfData.proRequired === true,
+    `status=${pdfRes.status}`,
   );
 }
 
@@ -197,7 +194,7 @@ let reportId = null;
   const stolen = await userB.fetch(`/api/reports/${reportId}`);
   check("B cannot open A's report (404)", stolen.status === 404);
   const stolenPdf = await userB.fetch(`/api/reports/${reportId}/pdf`);
-  check("B cannot download A's PDF (404)", stolenPdf.status === 404);
+  check("B cannot download A's PDF (402 free / 404 pro)", [402, 404].includes(stolenPdf.status));
   const deleted = await userB.fetch(`/api/reports/${reportId}`, { method: "DELETE" });
   check("B cannot delete A's report (404)", deleted.status === 404);
 }

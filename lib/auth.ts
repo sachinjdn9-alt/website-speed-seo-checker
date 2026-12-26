@@ -6,7 +6,7 @@
 
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { getStore, type User } from "@/lib/store";
+import { getStore, type User } from "./store.ts";
 
 const scryptAsync = promisify(scrypt) as (
   password: string,
@@ -120,10 +120,21 @@ export interface PublicUser {
   id: string;
   email: string;
   name: string | null;
+  plan: "free" | "pro";
+  planExpiresAt: string | null;
+}
+
+export function publicUserWithPlan(
+  user: User, paid: boolean, expiresAt: string | null,
+): PublicUser {
+  return {
+    id: user.id, email: user.email, name: user.name,
+    plan: paid ? "pro" : "free", planExpiresAt: expiresAt,
+  };
 }
 
 export function publicUser(user: User): PublicUser {
-  return { id: user.id, email: user.email, name: user.name };
+  return publicUserWithPlan(user, false, null);
 }
 
 export async function createSessionCookie(userId: string): Promise<string> {
@@ -209,4 +220,84 @@ export function rateLimited(key: string, limit: number, windowMs: number): boole
 export function clientKey(request: Request, scope: string): string {
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return `${scope}:${forwarded || "local"}`;
+}
+
+// ---------- Email OTP login (same flow as the resume builder) ----------
+
+export function authSecret(): string {
+  return (process.env.AUTH_SECRET || process.env.ENTITLEMENT_SIGNING_SECRET || "").trim();
+}
+
+import { createMailer } from "./mailer.ts";
+import {
+  OTP_COOLDOWN_MS, OTP_MAX_ATTEMPTS, OTP_MAX_PER_HOUR, OTP_TTL_MS,
+  generateOtp, hashOtp, otpMatches,
+} from "./otp-core.ts";
+import { accountsConfigured, type User as StoreUser } from "./store.ts";
+
+export function otpConfigured(): boolean {
+  return accountsConfigured() && createMailer().configured && authSecret().length >= 32;
+}
+
+export type RequestCodeResult =
+  | { ok: true }
+  | { ok: false; reason: "invalid" | "rate" | "send" };
+
+// Generic by design: never reveals whether an account exists. Signup
+// and login are the same flow; genuine-email rules still apply.
+export async function requestLoginCode(
+  rawEmail: unknown, now = new Date(),
+): Promise<RequestCodeResult> {
+  const email = normalizeEmail(rawEmail);
+  if (genuineEmailProblem(email)) return { ok: false, reason: "invalid" };
+  const store = getStore();
+  const since = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+  const [recent, lastAt] = await Promise.all([
+    store.countRecentCodes(email, since),
+    store.lastCodeAt(email),
+  ]);
+  if (recent >= OTP_MAX_PER_HOUR) return { ok: false, reason: "rate" };
+  if (lastAt && now.getTime() - new Date(lastAt).getTime() < OTP_COOLDOWN_MS) {
+    return { ok: false, reason: "rate" };
+  }
+  const code = generateOtp();
+  await store.createLoginCode(
+    email, hashOtp(email, code, authSecret()),
+    new Date(now.getTime() + OTP_TTL_MS).toISOString(),
+  );
+  try {
+    await createMailer().sendOtp(email, code);
+  } catch {
+    return { ok: false, reason: "send" };
+  }
+  return { ok: true };
+}
+
+export type VerifyCodeResult =
+  | { ok: true; user: StoreUser }
+  | { ok: false; reason: "invalid" };
+
+export async function verifyLoginCode(
+  rawEmail: unknown, rawCode: unknown, now = new Date(),
+): Promise<VerifyCodeResult> {
+  const email = normalizeEmail(rawEmail);
+  if (!isValidEmail(email) || typeof rawCode !== "string" || !/^\d{6}$/.test(rawCode)) {
+    return { ok: false, reason: "invalid" };
+  }
+  const store = getStore();
+  const record = await store.latestLoginCode(email);
+  if (!record || record.consumedAt) return { ok: false, reason: "invalid" };
+  if (new Date(record.expiresAt).getTime() <= now.getTime()) {
+    return { ok: false, reason: "invalid" };
+  }
+  if (record.attempts >= OTP_MAX_ATTEMPTS) return { ok: false, reason: "invalid" };
+  if (!otpMatches(email, rawCode, record.codeHash, authSecret())) {
+    await store.incrementCodeAttempts(record.id);
+    return { ok: false, reason: "invalid" };
+  }
+  await store.consumeCode(record.id);
+  // Existing password account with this email is reused as-is; a new
+  // email gets an OTP-only account (passwordHash null).
+  const user = await store.getOrCreateOtpUser(email);
+  return { ok: true, user };
 }

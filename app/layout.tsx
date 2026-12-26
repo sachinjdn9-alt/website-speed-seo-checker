@@ -14,7 +14,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: "Free Website Speed & SEO Checker | Shiviteq",
   description:
-    "Check any website's speed score and SEO score for free. Get the Pro detailed report to see exactly what is impacting your site and how to fix every issue, step by step.",
+    "Check any website speed and SEO score for free. Free account for detailed SEO, Pro ₹99/month for unlimited checks, advanced SEO and PDF reports.",
   keywords: [
     "website speed checker",
     "SEO checker",
@@ -62,7 +62,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               {`window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
 gtag('js', new Date());
-gtag('config', '${validGaId}', { anonymize_ip: true });`}
+gtag('config', '${validGaId}', { anonymize_ip: true, allow_google_signals: false, allow_ad_personalization_signals: false });`}
             </Script>
           </>
         )}
